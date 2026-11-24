@@ -185,7 +185,7 @@ export async function POST(request: NextRequest) {
     if (!personalDataConsent || !offerAccepted) {
       return json({ error: "Подтвердите согласие на обработку персональных данных и принятие публичной оферты." }, 400);
     }
-    if (!tariffId || startDate < moscowIsoDate(1) || startDate > moscowIsoDate(30)) {
+    if (!tariffId || startDate < moscowIsoDate(0) || startDate > moscowIsoDate(30)) {
       return json({ error: "Выберите корректный тариф и дату старта." }, 400);
     }
 

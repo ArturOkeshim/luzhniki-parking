@@ -51,7 +51,7 @@ export function parkingCalendarWindow(now = new Date()): ParkingCalendarWindow {
   return {
     timeZone: MOSCOW_TIME_ZONE,
     moscowNow: `${parts.year}-${two(parts.month)}-${two(parts.day)}T${two(parts.hour)}:${two(parts.minute)}:${two(parts.second)}+03:00`,
-    minStartDate: moscowIsoDate(1, now),
+    minStartDate: moscowIsoDate(0, now),
     maxStartDate: moscowIsoDate(30, now),
   };
 }

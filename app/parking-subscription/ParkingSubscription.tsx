@@ -225,14 +225,16 @@ export default function ParkingSubscription() {
         }
         if (cancelled) return;
         const nextWindow = payload as CalendarWindow;
+        const tomorrow = addIsoDays(nextWindow.minStartDate, 1);
+        const defaultStartDate = tomorrow <= nextWindow.maxStartDate ? tomorrow : nextWindow.minStartDate;
         setCalendarWindow(nextWindow);
         setCalendarError("");
         setStartDate((current) =>
           current >= nextWindow.minStartDate && current <= nextWindow.maxStartDate
             ? current
-            : nextWindow.minStartDate,
+            : defaultStartDate,
         );
-        setCalendarMonth(nextWindow.minStartDate.slice(0, 7));
+        setCalendarMonth(defaultStartDate.slice(0, 7));
       } catch {
         if (!cancelled) {
           setCalendarError("Не удалось получить московскую дату. Обновите страницу.");
@@ -636,7 +638,7 @@ export default function ParkingSubscription() {
                 <li><span>2</span><p>Проведите оплату</p></li>
                 <li>
                   <span>3</span>
-                  <p>Абонемент будет активирован со следующего дня после оплаты либо с выбранной вами более поздней даты старта.</p>
+                  <p>Выберите дату активации абонемента. При выборе сегодняшней даты абонемент будет активирован в течение часа.</p>
                 </li>
               </ol>
             </section>

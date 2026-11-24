@@ -30,7 +30,7 @@ test("московское окно календаря не зависит от 
     assert.deepEqual(result, {
       timeZone: "Europe/Moscow",
       moscowNow: "2026-10-10T00:30:45+03:00",
-      minStartDate: "2026-10-11",
+      minStartDate: "2026-10-10",
       maxStartDate: "2026-11-09",
     });
   }
