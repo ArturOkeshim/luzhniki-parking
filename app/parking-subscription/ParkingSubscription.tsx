@@ -525,7 +525,7 @@ export default function ParkingSubscription() {
     };
 
     void checkPaymentLink();
-    timer = window.setInterval(checkPaymentLink, 2500);
+    timer = window.setInterval(checkPaymentLink, 1000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);

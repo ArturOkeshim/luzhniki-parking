@@ -40,6 +40,7 @@ function appendFormValue(
 export async function bitrixRestRequest<T>(
   method: string,
   params: Record<string, unknown> = {},
+  options: { timeoutMs?: number } = {},
 ): Promise<T> {
   const form = new URLSearchParams();
   Object.entries(params).forEach(([key, value]) => appendFormValue(form, key, value));
@@ -51,7 +52,7 @@ export async function bitrixRestRequest<T>(
     },
     body: form,
     cache: "no-store",
-    signal: AbortSignal.timeout(20_000),
+    signal: AbortSignal.timeout(options.timeoutMs ?? 20_000),
   });
   const raw = await response.text();
   let payload: BitrixEnvelope<T>;
@@ -84,6 +85,6 @@ export async function getPublicPaymentUrl(paymentId: number): Promise<string> {
   }
   const result = await bitrixRestRequest<{
     payment?: { url?: unknown; shortUrl?: unknown };
-  }>("salescenter.payment.getPublicUrl", { id: paymentId });
+  }>("salescenter.payment.getPublicUrl", { id: paymentId }, { timeoutMs: 3_000 });
   return checkedPaymentUrl(result?.payment?.url) || checkedPaymentUrl(result?.payment?.shortUrl);
 }

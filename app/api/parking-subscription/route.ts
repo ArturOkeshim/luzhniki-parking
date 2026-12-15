@@ -101,6 +101,7 @@ async function bindParkingOrder(input: {
   if (result?.bound !== true) {
     throw new Error("Bitrix не подтвердил связь заказа со сделкой");
   }
+  if (result.buyerPropertiesVerified === true) return;
   if (result.buyerPropertiesVerified === undefined) {
     console.warn(
       "PARKING_ORDER_BINDING_LEGACY_RESPONSE",
@@ -284,6 +285,18 @@ export async function POST(request: NextRequest) {
             })
           ),
         ]);
+        if (paymentUrl) {
+          void activateParkingPayment(
+            reusable.dealId,
+            reusable.paymentId,
+            paymentUrl,
+          ).catch((error) => {
+            console.error(
+              "PARKING_PAYMENT_ACTIVATION_ERROR",
+              error instanceof Error ? error.message : String(error),
+            );
+          });
+        }
         logPaymentTimings(timings, requestStartedAt, {
           reused: true,
           dealId: reusable.dealId,
@@ -347,21 +360,21 @@ export async function POST(request: NextRequest) {
       marketingConsent,
     }));
 
-    step = "deal-contact";
-    await timed(timings, "contactGuardMs", () =>
-      assertSafeParkingDealContact(dealId, {
-        firstName,
-        lastName,
-        patronymic,
-        phone,
-        email,
-      })
-    );
-
-    step = "deal-product";
-    await timed(timings, "dealProductMs", () =>
-      setParkingDealProduct(dealId, productId, productName, tariff.price)
-    );
+    step = "deal-contact-and-product";
+    await Promise.all([
+      timed(timings, "contactGuardMs", () =>
+        assertSafeParkingDealContact(dealId, {
+          firstName,
+          lastName,
+          patronymic,
+          phone,
+          email,
+        })
+      ),
+      timed(timings, "dealProductMs", () =>
+        setParkingDealProduct(dealId, productId, productName, tariff.price)
+      ),
+    ]);
 
     step = "payment";
     const payment = await timed(timings, "paymentCreateMs", () => createParkingPayment({

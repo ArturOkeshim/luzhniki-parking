@@ -45,7 +45,9 @@ test("keeps retrying the same payment when Bitrix delays the public link", async
   assert.match(paymentUrl, /deferParkingPaymentUrl/);
   assert.match(paymentUrl, /PARKING_PAYMENT_LINK_DEFERRED/);
   assert.match(orderRoute, /deferParkingPaymentUrl/);
+  assert.match(bitrix, /getPublicUrl[\s\S]*timeoutMs:\s*3_000/);
+  assert.match(orderRoute, /buyerPropertiesVerified === true\) return/);
   assert.match(paymentRoute, /createParkingPaymentUrl/);
   assert.match(component, /повторный заказ создавать не нужно/);
-  assert.match(component, /window\.setInterval\(checkPaymentLink, 2500\)/);
+  assert.match(component, /window\.setInterval\(checkPaymentLink, 1000\)/);
 });
