@@ -51,7 +51,7 @@ export async function bitrixRestRequest<T>(
     },
     body: form,
     cache: "no-store",
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(20_000),
   });
   const raw = await response.text();
   let payload: BitrixEnvelope<T>;
