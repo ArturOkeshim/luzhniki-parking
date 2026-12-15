@@ -31,3 +31,21 @@ test("checks the Russian plate for fines without mutating Bitrix", async () => {
   assert.match(library, /crm\.item\.list/);
   assert.doesNotMatch(library, /crm\.item\.update/);
 });
+
+test("keeps retrying the same payment when Bitrix delays the public link", async () => {
+  const [bitrix, paymentUrl, orderRoute, paymentRoute, component] = await Promise.all([
+    readFile(new URL("../app/lib/bitrix.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/lib/parking-payment-url.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/parking-subscription/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/parking-subscription/payment/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/parking-subscription/ParkingSubscription.tsx", import.meta.url), "utf8"),
+  ]);
+
+  assert.doesNotMatch(bitrix, /getPublicPaymentUrl[\s\S]*catch\s*\{/);
+  assert.match(paymentUrl, /deferParkingPaymentUrl/);
+  assert.match(paymentUrl, /PARKING_PAYMENT_LINK_DEFERRED/);
+  assert.match(orderRoute, /deferParkingPaymentUrl/);
+  assert.match(paymentRoute, /createParkingPaymentUrl/);
+  assert.match(component, /повторный заказ создавать не нужно/);
+  assert.match(component, /window\.setInterval\(checkPaymentLink, 2500\)/);
+});

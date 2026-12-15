@@ -22,3 +22,29 @@ export async function createParkingPaymentUrl(input: {
 
   return getPublicPaymentUrl(input.paymentId);
 }
+
+/**
+ * Creating the order must not fail only because Bitrix has not returned the
+ * public link yet or is temporarily unavailable. The client keeps the signed
+ * token and retries the same payment through the dedicated payment endpoint.
+ */
+export async function deferParkingPaymentUrl(input: {
+  dealId: number;
+  paymentId: number;
+  expiresAt: number;
+}): Promise<string> {
+  try {
+    return await createParkingPaymentUrl(input);
+  } catch (error) {
+    console.error(
+      "PARKING_PAYMENT_LINK_DEFERRED",
+      JSON.stringify({
+        dealId: input.dealId,
+        paymentId: input.paymentId,
+        name: error instanceof Error ? error.name : "UnknownError",
+        message: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    return "";
+  }
+}

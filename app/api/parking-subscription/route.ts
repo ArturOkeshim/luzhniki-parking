@@ -26,7 +26,7 @@ import {
   upsertParkingContact,
 } from "@/app/lib/payment-contact";
 import { normalizeRussianPhone } from "@/app/lib/phone";
-import { createParkingPaymentUrl } from "@/app/lib/parking-payment-url";
+import { deferParkingPaymentUrl } from "@/app/lib/parking-payment-url";
 import { moscowIsoDate } from "@/app/lib/parking-dates";
 import { promoApiRequest } from "@/app/lib/promo-api";
 import { ParkingPaymentToken, signToken } from "@/app/lib/tokens";
@@ -243,7 +243,7 @@ export async function POST(request: NextRequest) {
           ? productIdFromPromo
           : await timed(timings, "productLookupMs", () => parkingProductId(promoGroup));
         const [paymentUrl, paymentToken] = await Promise.all([
-          timed(timings, "paymentLinkMs", () => createParkingPaymentUrl({
+          timed(timings, "paymentLinkMs", () => deferParkingPaymentUrl({
             dealId: reusable.dealId,
             paymentId: reusable.paymentId,
             expiresAt: reusable.expiresAt,
@@ -374,7 +374,7 @@ export async function POST(request: NextRequest) {
 
     step = "payment-finalize";
     const [paymentUrl, paymentToken] = await Promise.all([
-      timed(timings, "paymentLinkMs", () => createParkingPaymentUrl({
+      timed(timings, "paymentLinkMs", () => deferParkingPaymentUrl({
         dealId,
         paymentId: payment.paymentId,
         expiresAt: payment.expiresAt,

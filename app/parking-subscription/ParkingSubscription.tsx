@@ -56,6 +56,25 @@ type CalendarWindow = {
 const BASE_PRICE = 15000;
 const PAYMENT_WINDOW_NAME = "parking-subscription-payment";
 const PAYMENT_TTL_MS = 15 * 60 * 1000;
+
+function updatePaymentWindowMessage(
+  target: Window | null,
+  title: string,
+  message: string,
+) {
+  if (!target || target.closed) return;
+
+  try {
+    const heading = target.document.querySelector("h1");
+    const copy = target.document.querySelector("h1 + p");
+    target.document.title = `${title} · Лужники`;
+    if (heading) heading.textContent = title;
+    if (copy) copy.textContent = message;
+  } catch {
+    // После перехода на внешний платёжный домен доступ к документу закрыт.
+  }
+}
+
 function navigatePaymentWindow(target: Window | null, url: string) {
   if (!target) return false;
 
@@ -430,12 +449,22 @@ export default function ParkingSubscription() {
     let cancelled = false;
     let checking = false;
     let timer = 0;
+    let slowNoticeShown = false;
+    let failedChecks = 0;
+    const startedAt = Date.now();
     const linkDeadline = paymentExpiresAt || Date.now() + PAYMENT_TTL_MS;
     const checkPaymentLink = async () => {
       if (cancelled || checking) return;
       if (Date.now() >= linkDeadline) {
         cancelled = true;
         window.clearInterval(timer);
+        setPaymentError(true);
+        setPaymentMessage("Не удалось получить ссылку до окончания срока оплаты. Создайте новую заявку.");
+        updatePaymentWindowMessage(
+          paymentTabRef.current,
+          "Ссылка не сформирована",
+          "Срок ожидания истёк. Вернитесь на страницу оформления и создайте новую заявку.",
+        );
         return;
       }
       checking = true;
@@ -449,16 +478,40 @@ export default function ParkingSubscription() {
         const payload = (await response.json()) as {
           ready?: boolean;
           paymentUrl?: string;
+          error?: string;
         };
+        if (!response.ok) {
+          failedChecks += 1;
+          if (failedChecks >= 2 || Date.now() - startedAt >= 15_000) {
+            const retryMessage = "Сервис оплаты временно не отвечает. Продолжаем проверку; повторный заказ создавать не нужно.";
+            setPaymentMessage(retryMessage);
+            updatePaymentWindowMessage(
+              paymentTabRef.current,
+              "Ждём ссылку на оплату",
+              retryMessage,
+            );
+          }
+          return;
+        }
         if (
           cancelled ||
-          !response.ok ||
           !payload.ready ||
           !payload.paymentUrl
         ) {
+          if (!slowNoticeShown && Date.now() - startedAt >= 15_000) {
+            slowNoticeShown = true;
+            const slowMessage = "Bitrix отвечает дольше обычного. Продолжаем проверку; повторный заказ создавать не нужно.";
+            setPaymentMessage(slowMessage);
+            updatePaymentWindowMessage(
+              paymentTabRef.current,
+              "Ждём ссылку на оплату",
+              slowMessage,
+            );
+          }
           return;
         }
 
+        failedChecks = 0;
         setPaymentUrl(payload.paymentUrl);
         const paymentOpened = navigatePaymentWindow(paymentTabRef.current, payload.paymentUrl);
         setPaymentMessage(paymentOpened
@@ -472,7 +525,7 @@ export default function ParkingSubscription() {
     };
 
     void checkPaymentLink();
-    timer = window.setInterval(checkPaymentLink, 1500);
+    timer = window.setInterval(checkPaymentLink, 2500);
     return () => {
       cancelled = true;
       window.clearInterval(timer);

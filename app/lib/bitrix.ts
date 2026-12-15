@@ -82,12 +82,8 @@ export async function getPublicPaymentUrl(paymentId: number): Promise<string> {
   if (!Number.isInteger(paymentId) || paymentId <= 0) {
     throw new Error("Некорректный идентификатор платежа");
   }
-  try {
-    const result = await bitrixRestRequest<{
-      payment?: { url?: unknown; shortUrl?: unknown };
-    }>("salescenter.payment.getPublicUrl", { id: paymentId });
-    return checkedPaymentUrl(result?.payment?.url) || checkedPaymentUrl(result?.payment?.shortUrl);
-  } catch {
-    return "";
-  }
+  const result = await bitrixRestRequest<{
+    payment?: { url?: unknown; shortUrl?: unknown };
+  }>("salescenter.payment.getPublicUrl", { id: paymentId });
+  return checkedPaymentUrl(result?.payment?.url) || checkedPaymentUrl(result?.payment?.shortUrl);
 }
