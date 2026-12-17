@@ -974,7 +974,7 @@ export default function ParkingSubscription() {
                     <span>
                       Отмечая этот пункт, я даю согласие на обработку моих персональных данных в соответствии с Федеральным законом от 27.07.2006 № 152-ФЗ «О персональных данных» на условиях и для целей, определённых в{" "}
                       <a
-                        href="https://www.luzhniki.ru/documents/494/%D0%A1%D0%BE%D0%B3%D0%BB%D0%B0%D1%81%D0%B8%D0%B5_%D0%BD%D0%B0_%D0%BE%D0%B1%D1%80%D0%B0%D0%B1%D0%BE%D1%82%D0%BA%D1%83_%D0%B1%D0%B5%D0%B7_%D0%BF%D1%80%D0%B8%D0%B2%D0%BE%D0%BB%D0%B5%D1%87%D0%B5%D0%BD%D0%B8%D1%8F_%D1%82%D1%80%D0%B5%D1%82%D1%8C%D0%B8%D1%85_%D0%BB%D0%B8%D1%86.pdf"
+                        href="https://www.luzhniki.ru/soglasie-na-obrabotku-personalnyh-dannyh-ao-luzhniki/"
                         target="_blank"
                         rel="noreferrer"
                       >
