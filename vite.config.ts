@@ -6,6 +6,7 @@ const localBindingConfig = {
   compatibility_flags: ["nodejs_compat"],
   vars: Object.fromEntries(
     [
+      "VIBECODE_TRANSPORT",
       "VIBECODE_API_KEY",
       "B24_WEBHOOK_URL",
       "B24_PORTAL_HOST",

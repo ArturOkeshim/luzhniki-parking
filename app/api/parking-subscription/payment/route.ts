@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { activateParkingPayment } from "@/app/lib/parking-bitrix";
-import { createParkingPaymentUrl } from "@/app/lib/parking-payment-url";
+import { deferParkingPaymentUrl } from "@/app/lib/parking-payment-url";
 import { ParkingPaymentToken, verifyToken } from "@/app/lib/tokens";
 
 export const dynamic = "force-dynamic";
@@ -16,7 +16,7 @@ export async function POST(request: NextRequest) {
     if (Date.now() >= checkout.expiresAt) {
       return json({ error: "Срок оплаты истёк. Создайте новую заявку.", expired: true }, 410);
     }
-    const paymentUrl = await createParkingPaymentUrl({
+    const paymentUrl = await deferParkingPaymentUrl({
       dealId: checkout.dealId,
       paymentId: checkout.paymentId,
       expiresAt: checkout.expiresAt,

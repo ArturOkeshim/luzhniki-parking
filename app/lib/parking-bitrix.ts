@@ -419,21 +419,26 @@ export async function createParkingPayment(input: {
   // added a second, valid MODULE=catalog / TYPE=2 row for the same product.
   // addCatalogProduct lets the catalog provider populate the service type,
   // product name and VAT from the product card and prevents that duplication.
-  await bitrixRestRequest("sale.basketitem.addCatalogProduct", {
-    fields: {
-      orderId,
-      productId: input.productId,
-      price: input.price,
-      quantity: 1,
-      currency: "RUB",
-      xmlId: `parking_deal_${input.dealId}_product_${input.productId}`,
+  const basketResult = await bitrixRestRequest<{ basketItem?: SaleBasketRow }>(
+    "sale.basketitem.addCatalogProduct",
+    {
+      fields: {
+        orderId,
+        productId: input.productId,
+        price: input.price,
+        quantity: 1,
+        currency: "RUB",
+        xmlId: `parking_deal_${input.dealId}_product_${input.productId}`,
+      },
     },
-  });
+  );
+  const basketItemId = Number(basketResult?.basketItem?.id ?? 0);
+  if (!Number.isInteger(basketItemId) || basketItemId <= 0) {
+    throw new Error("Bitrix не вернул созданную позицию корзины");
+  }
 
   await setParkingOrderBasketName(
-    orderId,
-    input.productId,
-    input.price,
+    basketItemId,
     input.productName,
   );
 
@@ -468,16 +473,9 @@ export async function createParkingPayment(input: {
 }
 
 async function setParkingOrderBasketName(
-  orderId: number,
-  productId: number,
-  expectedTotal: number,
+  basketItemId: number,
   productName: string,
 ): Promise<void> {
-  const basketItemId = await verifyParkingOrderBasket(
-    orderId,
-    productId,
-    expectedTotal,
-  );
   const result = await bitrixRestRequest<{ basketItem?: SaleBasketRow }>(
     "sale.basketitem.update",
     {

@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cleanEmail, cleanName } from "@/app/lib/input";
 import {
-  activateParkingPayment,
   createParkingDeal,
   createParkingPayment,
   findReusableParkingPayment,
@@ -26,7 +25,6 @@ import {
   upsertParkingContact,
 } from "@/app/lib/payment-contact";
 import { normalizeRussianPhone } from "@/app/lib/phone";
-import { deferParkingPaymentUrl } from "@/app/lib/parking-payment-url";
 import { moscowIsoDate } from "@/app/lib/parking-dates";
 import { promoApiRequest } from "@/app/lib/promo-api";
 import { ParkingPaymentToken, signToken } from "@/app/lib/tokens";
@@ -243,12 +241,7 @@ export async function POST(request: NextRequest) {
         const reusableProductId = Number.isInteger(productIdFromPromo) && productIdFromPromo > 0
           ? productIdFromPromo
           : await timed(timings, "productLookupMs", () => parkingProductId(promoGroup));
-        const [paymentUrl, paymentToken] = await Promise.all([
-          timed(timings, "paymentLinkMs", () => deferParkingPaymentUrl({
-            dealId: reusable.dealId,
-            paymentId: reusable.paymentId,
-            expiresAt: reusable.expiresAt,
-          })),
+        const [paymentToken] = await Promise.all([
           signToken({
             purpose: "parking-payment",
             dealId: reusable.dealId,
@@ -285,18 +278,6 @@ export async function POST(request: NextRequest) {
             })
           ),
         ]);
-        if (paymentUrl) {
-          void activateParkingPayment(
-            reusable.dealId,
-            reusable.paymentId,
-            paymentUrl,
-          ).catch((error) => {
-            console.error(
-              "PARKING_PAYMENT_ACTIVATION_ERROR",
-              error instanceof Error ? error.message : String(error),
-            );
-          });
-        }
         logPaymentTimings(timings, requestStartedAt, {
           reused: true,
           dealId: reusable.dealId,
@@ -306,15 +287,14 @@ export async function POST(request: NextRequest) {
           {
             created: true,
             reused: true,
-            pending: !paymentUrl,
+            pending: true,
             dealId: reusable.dealId,
             paymentId: reusable.paymentId,
-            ...(paymentUrl ? { paymentUrl } : {}),
             paymentToken,
             expiresAt: reusable.expiresAt,
             price: tariff.price,
           },
-          paymentUrl ? 200 : 202,
+          202,
         );
       }
     } else if (tariffId !== "standard") {
@@ -386,12 +366,7 @@ export async function POST(request: NextRequest) {
     }));
 
     step = "payment-finalize";
-    const [paymentUrl, paymentToken] = await Promise.all([
-      timed(timings, "paymentLinkMs", () => deferParkingPaymentUrl({
-        dealId,
-        paymentId: payment.paymentId,
-        expiresAt: payment.expiresAt,
-      })),
+    const [paymentToken] = await Promise.all([
       signToken({
         purpose: "parking-payment",
         dealId,
@@ -423,14 +398,6 @@ export async function POST(request: NextRequest) {
         paymentId: payment.paymentId,
       }));
     }
-    if (paymentUrl) {
-      void activateParkingPayment(dealId, payment.paymentId, paymentUrl).catch((error) => {
-        console.error(
-          "PARKING_PAYMENT_ACTIVATION_ERROR",
-          error instanceof Error ? error.message : String(error),
-        );
-      });
-    }
     logPaymentTimings(timings, requestStartedAt, {
       reused: false,
       dealId,
@@ -440,15 +407,14 @@ export async function POST(request: NextRequest) {
     return json(
       {
         created: true,
-        pending: !paymentUrl,
+        pending: true,
         dealId,
         paymentId: payment.paymentId,
-        ...(paymentUrl ? { paymentUrl } : {}),
         paymentToken,
         expiresAt: payment.expiresAt,
         price: tariff.price,
       },
-      paymentUrl ? 200 : 202,
+      202,
     );
   } catch (error) {
     console.error(

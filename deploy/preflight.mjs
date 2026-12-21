@@ -1,5 +1,4 @@
 const required = [
-  "VIBECODE_API_KEY",
   "B24_WEBHOOK_URL",
   "BITRIX_PROMO_API_URL",
   "BITRIX_PROMO_API_TOKEN",
@@ -44,9 +43,15 @@ if (
   process.exit(1);
 }
 
-if (process.env.VIBECODE_API_KEY.trim().length < 16) {
-  console.error("VIBECODE_API_KEY слишком короткий.");
-  process.exit(1);
+const vibeCodeTransport = String(process.env.VIBECODE_TRANSPORT ?? "direct")
+  .trim()
+  .toLowerCase();
+if (vibeCodeTransport === "cloud") {
+  const vibeCodeApiKey = String(process.env.VIBECODE_API_KEY ?? "").trim();
+  if (vibeCodeApiKey.length < 16) {
+    console.error("Для VIBECODE_TRANSPORT=cloud нужен действующий VIBECODE_API_KEY.");
+    process.exit(1);
+  }
 }
 
 if (process.env.BITRIX_PROMO_API_TOKEN.trim().length < 16) {

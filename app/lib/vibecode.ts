@@ -32,7 +32,7 @@ function nestedEntity(
   return record[key] && typeof record[key] === "object" ? record[key] : value;
 }
 
-async function localBitrixRequest<T>(
+async function directBitrixRequest<T>(
   path: string,
   options: RequestOptions,
 ): Promise<T> {
@@ -117,8 +117,12 @@ export async function vibeRequest<T = unknown>(
   path: string,
   options: RequestOptions = {},
 ): Promise<T> {
-  if (runtimeValue("LOCAL_NODE_PREVIEW").toLowerCase() === "true") {
-    return localBitrixRequest<T>(path, options);
+  const transport = runtimeValue("VIBECODE_TRANSPORT", "direct").toLowerCase();
+  if (
+    runtimeValue("LOCAL_NODE_PREVIEW").toLowerCase() === "true" ||
+    transport !== "cloud"
+  ) {
+    return directBitrixRequest<T>(path, options);
   }
 
   const apiKey = requiredRuntimeValue("VIBECODE_API_KEY");

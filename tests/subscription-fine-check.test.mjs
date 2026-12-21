@@ -33,21 +33,24 @@ test("checks the Russian plate for fines without mutating Bitrix", async () => {
 });
 
 test("keeps retrying the same payment when Bitrix delays the public link", async () => {
-  const [bitrix, paymentUrl, orderRoute, paymentRoute, component] = await Promise.all([
+  const [bitrix, paymentUrl, orderRoute, paymentRoute, component, transport] = await Promise.all([
     readFile(new URL("../app/lib/bitrix.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/lib/parking-payment-url.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/parking-subscription/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/parking-subscription/payment/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/parking-subscription/ParkingSubscription.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/lib/vibecode.ts", import.meta.url), "utf8"),
   ]);
 
   assert.doesNotMatch(bitrix, /getPublicPaymentUrl[\s\S]*catch\s*\{/);
   assert.match(paymentUrl, /deferParkingPaymentUrl/);
   assert.match(paymentUrl, /PARKING_PAYMENT_LINK_DEFERRED/);
-  assert.match(orderRoute, /deferParkingPaymentUrl/);
+  assert.doesNotMatch(orderRoute, /deferParkingPaymentUrl|paymentLinkMs/);
   assert.match(bitrix, /getPublicUrl[\s\S]*timeoutMs:\s*3_000/);
   assert.match(orderRoute, /buyerPropertiesVerified === true\) return/);
-  assert.match(paymentRoute, /createParkingPaymentUrl/);
+  assert.match(paymentRoute, /deferParkingPaymentUrl/);
+  assert.match(transport, /runtimeValue\("VIBECODE_TRANSPORT", "direct"\)/);
+  assert.match(transport, /return directBitrixRequest<T>\(path, options\)/);
   assert.match(component, /повторный заказ создавать не нужно/);
   assert.match(component, /window\.setInterval\(checkPaymentLink, 1000\)/);
 });
@@ -62,6 +65,7 @@ test("pins the current tariff name to the Bitrix basket and verifies it", async 
     .find((line) => line.includes("const productName ="));
 
   assert.match(library, /sale\.basketitem\.update/);
+  assert.match(library, /basketResult\?\.basketItem\?\.id/);
   assert.match(library, /fields:\s*\{\s*name:\s*productName\s*\}/);
   assert.match(library, /String\(row\?\.name \?\? ""\)\.trim\(\) !== expectedName\.trim\(\)/);
   assert.match(library, /verifyParkingOrderBasket\([\s\S]*input\.productName/);
