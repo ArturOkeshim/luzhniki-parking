@@ -1,5 +1,5 @@
 import { bitrixRestRequest } from "./bitrix";
-import { bitrixConfig } from "./config";
+import { bitrixConfig, runtimeValue } from "./config";
 import { normalizeRussianPlate } from "./parking-plate";
 import { vibeRequest } from "./vibecode";
 
@@ -72,17 +72,23 @@ async function listViaBitrix(plate: string): Promise<ParkingFine[]> {
       [FINE_PLATE_FIELD]: plate,
     },
     select: ["*", "ufCrm_*"],
-  });
-  return result.items ?? [];
+  }, { timeoutMs: 2_500 });
+  if (!Array.isArray(result?.items)) throw new Error("Некорректный ответ Bitrix о штрафах");
+  return result.items;
 }
 
 export async function listParkingFinesByPlate(value: unknown): Promise<ParkingFine[]> {
   const plate = normalizeRussianPlate(value);
   let items: ParkingFine[];
 
+  if (runtimeValue("VIBECODE_TRANSPORT", "direct").toLowerCase() !== "cloud" ||
+      runtimeValue("LOCAL_NODE_PREVIEW") === "true") {
+    items = await listViaBitrix(plate);
+    return items.filter((item) => itemPlate(item) === plate);
+  }
   try {
     items = asEntityList<ParkingFine>(
-      await vibeRequest(listPath(plate), { cache: "no-store" }),
+      await vibeRequest(listPath(plate), { cache: "no-store", signal: AbortSignal.timeout(2_500) }),
     );
   } catch (error) {
     console.error(

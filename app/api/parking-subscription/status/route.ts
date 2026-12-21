@@ -28,6 +28,10 @@ export async function POST(request: NextRequest) {
       dealId: checkout.dealId,
       paymentId: checkout.paymentId,
     });
+    const backendExpiry = Number(status.expiresAt);
+    const expiresAt = backendExpiry > 0
+      ? (backendExpiry < 1_000_000_000_000 ? backendExpiry * 1000 : backendExpiry)
+      : checkout.expiresAt;
 
     if (status.paid === true) {
       return json({
@@ -46,14 +50,14 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    if (status.expired === true || Date.now() >= checkout.expiresAt) {
+    if (status.expired === true) {
       return json({
         paid: false,
         expired: true,
         promoReleased: status.promoReleased === true,
         dealId: checkout.dealId,
         paymentId: checkout.paymentId,
-        expiresAt: Number(status.expiresAt || checkout.expiresAt),
+        expiresAt,
       });
     }
 
@@ -62,7 +66,7 @@ export async function POST(request: NextRequest) {
       expired: false,
       dealId: checkout.dealId,
       paymentId: checkout.paymentId,
-      expiresAt: Number(status.expiresAt || checkout.expiresAt),
+      expiresAt,
     });
   } catch (error) {
     console.error("PARKING_PAYMENT_STATUS_ERROR", error);

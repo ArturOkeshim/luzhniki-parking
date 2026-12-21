@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { activateParkingPayment } from "@/app/lib/parking-bitrix";
+import { activateParkingPayment, parkingPaymentState } from "@/app/lib/parking-bitrix";
 import { deferParkingPaymentUrl } from "@/app/lib/parking-payment-url";
 import { ParkingPaymentToken, verifyToken } from "@/app/lib/tokens";
 
@@ -14,23 +14,24 @@ export async function POST(request: NextRequest) {
     const body = (await request.json()) as { paymentToken?: string };
     const checkout = await verifyToken<ParkingPaymentToken>(body.paymentToken ?? "", "parking-payment");
     if (Date.now() >= checkout.expiresAt) {
-      return json({ error: "Срок оплаты истёк. Создайте новую заявку.", expired: true }, 410);
+      return json({ error: "Срок ссылки истёк. Проверьте статус этой заявки перед повторной оплатой.", expired: true }, 410);
     }
+    // Older checkout tokens may not contain the order ID.
+    const orderId = checkout.orderId ?? (await parkingPaymentState(checkout.paymentId)).orderId;
     const paymentUrl = await deferParkingPaymentUrl({
       dealId: checkout.dealId,
+      orderId,
       paymentId: checkout.paymentId,
       expiresAt: checkout.expiresAt,
     });
     if (!paymentUrl) return json({ ready: false, expiresAt: checkout.expiresAt }, 202);
-    void activateParkingPayment(checkout.dealId, checkout.paymentId, paymentUrl).catch((error) => {
-      console.error(
-        "PARKING_PAYMENT_ACTIVATION_ERROR",
-        error instanceof Error ? error.message : String(error),
-      );
-    });
+    const activation = await activateParkingPayment(checkout.dealId, checkout.paymentId, paymentUrl);
+    if (activation !== "ready") {
+      return json({ ready: false, paid: activation === "paid", expired: activation === "expired" }, 202);
+    }
     return json({ ready: true, paymentUrl, expiresAt: checkout.expiresAt });
   } catch (error) {
     console.error("PARKING_PAYMENT_LINK_ERROR", error);
-    return json({ error: error instanceof Error ? error.message : "Не удалось получить ссылку на оплату." }, 502);
+    return json({ error: "Не удалось получить ссылку на оплату. Повторяем проверку этого платежа." }, 502);
   }
 }

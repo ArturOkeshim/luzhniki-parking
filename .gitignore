@@ -7,3 +7,4 @@ dist/
 !.env.example
 SERVER-CONFIG-WITH-KEYS.env
 *.log
+.parking-checkout/

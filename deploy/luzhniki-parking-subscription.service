@@ -10,6 +10,9 @@ Group=www-data
 WorkingDirectory=/opt/luzhniki-parking-subscription/app
 Environment=NODE_ENV=production
 Environment=PORT=3001
+StateDirectory=luzhniki-parking-subscription
+StateDirectoryMode=0700
+Environment=PARKING_CHECKOUT_STATE_DIR=/var/lib/luzhniki-parking-subscription
 Environment=WRANGLER_WRITE_LOGS=false
 Environment=WRANGLER_LOG_PATH=/opt/luzhniki-parking-subscription/app/.wrangler/runtime.log
 Environment=MINIFLARE_REGISTRY_PATH=/opt/luzhniki-parking-subscription/app/.wrangler/registry

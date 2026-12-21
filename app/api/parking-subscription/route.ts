@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createHmac } from "node:crypto";
+import { requiredRuntimeValue, runtimeValue } from "@/app/lib/config";
 import { cleanEmail, cleanName } from "@/app/lib/input";
+import { CheckoutAttemptError, withParkingCheckoutAttempt } from "@/app/lib/parking-checkout-attempt";
+import { parkingBrowserId, rememberParkingBrowser } from "@/app/lib/parking-browser";
 import {
   createParkingDeal,
   createParkingPayment,
@@ -8,7 +12,9 @@ import {
   saveParkingPayment,
   setParkingDealProduct,
   setParkingOrderBuyerProperties,
+  verifyParkingOrderBasket,
 } from "@/app/lib/parking-bitrix";
+import { isOutstandingParkingFine, listParkingFinesByPlate, parkingFineAmount, parkingFinesPaymentUrl } from "@/app/lib/parking-fines";
 import {
   formatForeignPlateInput,
   isForeignPlateValid,
@@ -25,7 +31,7 @@ import {
   upsertParkingContact,
 } from "@/app/lib/payment-contact";
 import { normalizeRussianPhone } from "@/app/lib/phone";
-import { moscowIsoDate } from "@/app/lib/parking-dates";
+import { addIsoDays, parkingCalendarWindow } from "@/app/lib/parking-dates";
 import { promoApiRequest } from "@/app/lib/promo-api";
 import { ParkingPaymentToken, signToken } from "@/app/lib/tokens";
 import { VibeCodeError } from "@/app/lib/vibecode";
@@ -33,6 +39,8 @@ import { VibeCodeError } from "@/app/lib/vibecode";
 export const dynamic = "force-dynamic";
 
 type OrderBody = {
+  attemptId?: string;
+  replacePaymentId?: number;
   lastName?: string;
   firstName?: string;
   patronymic?: string;
@@ -50,6 +58,7 @@ type OrderBody = {
 };
 
 type CheckedPromo = {
+  valid?: boolean;
   price?: number;
   tariffId?: string;
   group?: string;
@@ -139,8 +148,16 @@ export async function POST(request: NextRequest) {
   const requestStartedAt = Date.now();
   const timings: PaymentTimings = {};
   let step = "request";
+  let attemptId = "";
+  let creating = false;
+  const browserId = parkingBrowserId(request);
+  const currentBrowserId = browserId || crypto.randomUUID();
   try {
     const body = (await request.json()) as OrderBody;
+    attemptId = String(body.attemptId ?? "").toLowerCase();
+    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/iu.test(attemptId)) {
+      return json({ error: "Не удалось определить номер заявки. Обновите страницу." }, 400);
+    }
     const legacyName = cleanName(body.fullName);
     const legacyParts = legacyName.split(" ").filter(Boolean);
     const lastName = cleanName(body.lastName ?? legacyParts[0]);
@@ -149,7 +166,7 @@ export async function POST(request: NextRequest) {
     const fullName = [lastName, firstName, patronymic].filter(Boolean).join(" ");
     const email = cleanEmail(body.email);
     const phone = normalizeRussianPhone(body.phone);
-    const foreignPlate = body.foreignPlate === true;
+    const foreignPlate = body.foreignPlate === true && !isRussianPlateValid(body.plate);
     const plate = foreignPlate
       ? formatForeignPlateInput(body.plate)
       : normalizeRussianPlate(body.plate);
@@ -184,7 +201,7 @@ export async function POST(request: NextRequest) {
     if (!personalDataConsent || !offerAccepted) {
       return json({ error: "Подтвердите согласие на обработку персональных данных и принятие публичной оферты." }, 400);
     }
-    if (!tariffId || startDate < moscowIsoDate(0) || startDate > moscowIsoDate(30)) {
+    if (!tariffId || !/^\d{4}-\d{2}-\d{2}$/u.test(startDate) || addIsoDays(startDate, 0) !== startDate) {
       return json({ error: "Выберите корректный тариф и дату старта." }, 400);
     }
 
@@ -202,47 +219,127 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    let promoGroup = TARIFF_GROUPS[tariffId];
-    let productIdFromPromo = 0;
-    if (promoCode) {
-      step = "promo-check-and-reuse";
-      const [reuseResult, checkResult] = await Promise.allSettled([
-        timed(timings, "paymentReuseMs", () => findReusableParkingPayment({
-          promoCode,
-          plate,
-          email,
-          price: tariff.price,
-        })),
-        timed(timings, "promoCheckMs", () =>
-          promoApiRequest<CheckedPromo>("check", { code: promoCode })
-        ),
-      ]);
-      if (reuseResult.status === "rejected") throw reuseResult.reason;
-      if (checkResult.status === "rejected") throw checkResult.reason;
-      const checked = checkResult.value;
-      if (Number(checked.price) !== tariff.price || String(checked.tariffId ?? "") !== tariffId) {
-        return json({ error: "Промокод не соответствует выбранному тарифу." }, 409);
-      }
-      promoGroup = String(checked.group ?? promoGroup);
-      productIdFromPromo = Number(checked.productId ?? 0);
+    if (!promoCode && tariffId !== "standard") {
+      return json({ error: "Для льготного тарифа нужен промокод." }, 400);
+    }
 
-      const reusable = reuseResult.value;
-      if (reusable) {
-        step = "reused-deal-contact";
-        await timed(timings, "contactGuardMs", () =>
-          assertSafeParkingDealContact(reusable.dealId, {
-            firstName,
-            lastName,
-            patronymic,
-            phone,
-            email,
+    const identity = { firstName, lastName, patronymic, phone, email };
+    const secret = runtimeValue("APP_SESSION_SECRET") || requiredRuntimeValue("BITRIX_PROMO_API_TOKEN");
+    const legacyFingerprint = createHmac("sha256", secret)
+      .update(JSON.stringify([identity, plate, foreignPlate, startDate, tariffId, tariff.price, promoCode, marketingConsent]))
+      .digest("hex");
+    const purchaseKey = createHmac("sha256", secret)
+      .update(JSON.stringify(["parking-purchase-v1", firstName.toLocaleLowerCase("ru-RU"),
+        lastName.toLocaleLowerCase("ru-RU"), patronymic.toLocaleLowerCase("ru-RU"),
+        phone, email, plate, startDate, tariffId, promoCode]))
+      .digest("hex");
+    const replacePaymentId = Number.isSafeInteger(body.replacePaymentId) && Number(body.replacePaymentId) > 0
+      ? Number(body.replacePaymentId) : 0;
+
+    const response = await withParkingCheckoutAttempt({
+      id: attemptId, browserId: currentBrowserId, purchaseKey, legacyFingerprint,
+    }, async (state, save, reset) => {
+      attemptId = state.reference ?? attemptId;
+      if (state.dealId && state.payment && state.ready) {
+        step = "check-existing-payment";
+        const status = await timed(timings, "existingPaymentStatusMs", () =>
+          promoApiRequest<{ paid?: boolean; expired?: boolean }>("payment_status", {
+            dealId: state.dealId, paymentId: state.payment?.paymentId,
           })
         );
-        const reusableProductId = Number.isInteger(productIdFromPromo) && productIdFromPromo > 0
-          ? productIdFromPromo
-          : await timed(timings, "productLookupMs", () => parkingProductId(promoGroup));
-        const [paymentToken] = await Promise.all([
-          signToken({
+        if (status.paid === true) {
+          return json({ paid: true, dealId: state.dealId }, 200);
+        }
+        if (replacePaymentId === state.payment.paymentId) {
+          if (status.paid !== false || status.expired !== true || Date.now() < state.payment.expiresAt) {
+            return json({ error: "Предыдущая оплата ещё не закрыта. Продолжайте проверять её статус." }, 409);
+          }
+          attemptId = crypto.randomUUID();
+          reset(attemptId);
+        }
+      }
+      if (state.payment && !state.ready && Date.now() >= state.payment.expiresAt) {
+        return json({
+          error: "Срок незавершённой заявки истёк. Чтобы не создать дубль, обратитесь в поддержку.",
+          code: "attempt_uncertain", reference: attemptId,
+        }, 409);
+      }
+      const retrying = Boolean(state.dealId || state.payment);
+      if (!retrying) {
+        const { minStartDate, maxStartDate } = parkingCalendarWindow();
+        if (startDate < minStartDate || startDate > maxStartDate) {
+          return json({ error: "Выберите корректный тариф и дату старта." }, 400);
+        }
+        if (!foreignPlate) {
+          step = "fines";
+          const fines = await timed(timings, "finesMs", () => listParkingFinesByPlate(plate)).catch((error) => {
+            // Keep the agreed fail-open behavior if the fines service is temporarily unavailable.
+            console.warn("PARKING_CHECKOUT_FINES_UNAVAILABLE", error instanceof Error ? error.name : "UnknownError");
+            return [];
+          });
+          const outstanding = fines.filter(isOutstandingParkingFine);
+          if (outstanding.length) {
+            return json({
+              error: "Перед оформлением абонемента оплатите найденные штрафы.",
+              fines: {
+                outstandingCount: outstanding.length,
+                total: outstanding.reduce((sum, fine) => sum + parkingFineAmount(fine), 0),
+                paymentPageUrl: parkingFinesPaymentUrl(plate),
+              },
+            }, 409);
+          }
+        }
+      }
+
+      let promoGroup = TARIFF_GROUPS[tariffId];
+      let productIdFromPromo = 0;
+      if (promoCode && !state.dealId) {
+        step = "promo-check-and-reuse";
+        const [reuseResult, checkResult] = await Promise.allSettled([
+          timed(timings, "paymentReuseMs", () => findReusableParkingPayment({
+            promoCode,
+            plate,
+            email,
+            price: tariff.price,
+          })),
+          timed(timings, "promoCheckMs", () =>
+            promoApiRequest<CheckedPromo>("check", { code: promoCode })
+          ),
+        ]);
+        if (reuseResult.status === "rejected") throw reuseResult.reason;
+        const reusable = reuseResult.value;
+        if (reusable) {
+          step = "reused-deal-contact";
+          await timed(timings, "contactGuardMs", () => assertSafeParkingDealContact(reusable.dealId, identity));
+          if (reusable.startDate !== startDate || reusable.tariffName !== tariff.name) {
+            return json({
+              error: reusable.startDate
+                ? `У промокода уже есть неоплаченная заявка с датой старта ${reusable.startDate.split("-").reverse().join(".")}. Выберите прежнюю дату, чтобы продолжить, или дождитесь истечения срока оплаты, чтобы изменить её.`
+                : "У промокода уже есть неоплаченная заявка с другими параметрами. Дождитесь истечения срока её оплаты.",
+            }, 409);
+          }
+          if (checkResult.status === "fulfilled" &&
+              (checkResult.value.valid !== true || Number(checkResult.value.price) !== tariff.price ||
+               checkResult.value.tariffId !== tariffId)) {
+            return json({ error: "Промокод не соответствует выбранному тарифу." }, 409);
+          }
+          if (checkResult.status === "rejected" && (!(checkResult.reason instanceof Error) ||
+              checkResult.reason.message !== "Промокод уже зарезервирован для оплаты.")) {
+            throw checkResult.reason;
+          }
+          await timed(timings, "paymentBindMs", () =>
+            bindParkingOrder({ ...reusable, fullName, email, phone })
+          );
+          const reservation = await promoApiRequest("reserve_vibecode", {
+            code: promoCode, tariffId, dealId: reusable.dealId, paymentId: reusable.paymentId,
+          });
+          if (reservation.reserved !== true) throw new Error("Bitrix не подтвердил резервирование промокода");
+          save({
+            dealId: reusable.dealId,
+            payment: { orderId: reusable.orderId, paymentId: reusable.paymentId, expiresAt: reusable.expiresAt },
+            productSaved: true, paymentSaved: true, orderBound: true, promoReserved: true, ready: true,
+          });
+          const paymentToken = await signToken({
             purpose: "parking-payment",
             dealId: reusable.dealId,
             orderId: reusable.orderId,
@@ -250,177 +347,149 @@ export async function POST(request: NextRequest) {
             promoCode,
             expiresAt: reusable.expiresAt,
             exp: reusable.expiresAt + 24 * 60 * 60 * 1000,
-          } satisfies ParkingPaymentToken),
-          timed(timings, "paymentBindMs", () =>
-            bindParkingOrder({
-              dealId: reusable.dealId,
-              orderId: reusable.orderId,
-              paymentId: reusable.paymentId,
-              fullName,
-              email,
-              phone,
-            })
-          ),
-          timed(timings, "dealProductMs", () =>
-            setParkingDealProduct(
-              reusable.dealId,
-              reusableProductId,
-              productName,
-              tariff.price,
-            )
-          ),
-          timed(timings, "promoReserveMs", () =>
-            promoApiRequest("reserve_vibecode", {
-              code: promoCode,
-              tariffId,
-              dealId: reusable.dealId,
-              paymentId: reusable.paymentId,
-            })
-          ),
-        ]);
-        logPaymentTimings(timings, requestStartedAt, {
-          reused: true,
-          dealId: reusable.dealId,
-          paymentId: reusable.paymentId,
-        });
-        return json(
-          {
-            created: true,
-            reused: true,
-            pending: true,
-            dealId: reusable.dealId,
-            paymentId: reusable.paymentId,
-            paymentToken,
-            expiresAt: reusable.expiresAt,
-            price: tariff.price,
-          },
-          202,
-        );
+          } satisfies ParkingPaymentToken);
+          logPaymentTimings(timings, requestStartedAt, { reused: true, dealId: reusable.dealId, paymentId: reusable.paymentId });
+          return json({ created: true, reused: true, pending: true, dealId: reusable.dealId,
+            paymentId: reusable.paymentId, paymentToken, expiresAt: reusable.expiresAt, price: tariff.price }, 202);
+        }
+
+        if (checkResult.status === "rejected") throw checkResult.reason;
+        const checked = checkResult.value;
+        if (checked.valid !== true || Number(checked.price) !== tariff.price || String(checked.tariffId ?? "") !== tariffId) {
+          return json({ error: "Промокод не соответствует выбранному тарифу." }, 409);
+        }
+        promoGroup = String(checked.group ?? promoGroup);
+        productIdFromPromo = Number(checked.productId ?? 0);
+
       }
-    } else if (tariffId !== "standard") {
-      return json({ error: "Для льготного тарифа нужен промокод." }, 400);
-    }
 
-    step = "product-and-contact";
-    const [productId, contactId] = await Promise.all([
-      Number.isInteger(productIdFromPromo) && productIdFromPromo > 0
-        ? Promise.resolve(productIdFromPromo)
-        : timed(timings, "productLookupMs", () => parkingProductId(promoGroup)),
-      timed(timings, "contactMs", () => upsertParkingContact({
-        firstName,
-        lastName,
-        patronymic,
-        phone,
-        email,
-      })),
-    ]);
+      step = "checkout-pipeline";
+      if (state.ready && state.dealId && state.payment) {
+        const payment = state.payment;
+        const paymentToken = await signToken({
+          purpose: "parking-payment", dealId: state.dealId, orderId: payment.orderId, paymentId: payment.paymentId,
+          promoCode, expiresAt: payment.expiresAt, exp: payment.expiresAt + 24 * 60 * 60 * 1000,
+        } satisfies ParkingPaymentToken);
+        return json({ created: true, reused: true, pending: true, dealId: state.dealId,
+          paymentId: payment.paymentId, paymentToken, expiresAt: payment.expiresAt, price: tariff.price }, 202);
+      }
+      const [productId, contactId] = await Promise.all([
+        state.productId ?? (Number.isSafeInteger(productIdFromPromo) && productIdFromPromo > 0
+          ? productIdFromPromo : timed(timings, "productLookupMs", () => parkingProductId(promoGroup))),
+        state.contactId ?? timed(timings, "contactMs", () => upsertParkingContact(identity)),
+      ]);
+      save({ productId, contactId });
+      const dealId = state.dealId ?? await timed(timings, "dealMs", () => createParkingDeal({
+          reference: attemptId,
+            contactId,
+            fullName,
+            email,
+            phone,
+            plate,
+            foreignPlate,
+            startDate,
+            tariffId,
+            tariffName: tariff.name,
+            rateId: tariff.rateId,
+            days: tariff.days,
+            limit: tariff.limit,
+            accessHours: tariff.accessHours,
+            eligibility: tariff.eligibility,
+            durationDays: tariff.durationDays,
+            price: tariff.price,
+            promoCode,
+            promoGroup,
+            personalDataConsent,
+            offerAccepted,
+            marketingConsent,
+      }, () => {
+        save({ creating: "deal" });
+        creating = true;
+      }));
+      save({ dealId, creating: undefined });
+      creating = false;
+      if (!state.ready) {
+        await timed(timings, "contactGuardMs", () => assertSafeParkingDealContact(dealId, identity));
+      }
 
-    step = "deal";
-    const dealId = await timed(timings, "dealMs", () => createParkingDeal({
-      contactId,
-      fullName,
-      email,
-      phone,
-      plate,
-      foreignPlate,
-      startDate,
-      tariffId,
-      tariffName: tariff.name,
-      rateId: tariff.rateId,
-      days: tariff.days,
-      limit: tariff.limit,
-      accessHours: tariff.accessHours,
-      eligibility: tariff.eligibility,
-      durationDays: tariff.durationDays,
-      price: tariff.price,
-      promoCode,
-      promoGroup,
-      personalDataConsent,
-      offerAccepted,
-      marketingConsent,
-    }));
+      if (!state.productSaved) {
+        await timed(timings, "dealProductMs", () => setParkingDealProduct(dealId, productId, productName, tariff.price));
+        save({ productSaved: true });
+      }
+      let payment = state.payment;
+      if (!payment) {
+        step = "checkout-create-order";
+        save({ creating: "order" });
+        creating = true;
+        payment = await timed(timings, "paymentCreateMs", () => createParkingPayment({
+          reference: attemptId, productId, productName, price: tariff.price, plate,
+        }));
+        save({ payment, creating: undefined });
+        creating = false;
+      }
 
-    step = "deal-contact-and-product";
-    await Promise.all([
-      timed(timings, "contactGuardMs", () =>
-        assertSafeParkingDealContact(dealId, {
-          firstName,
-          lastName,
-          patronymic,
-          phone,
-          email,
-        })
-      ),
-      timed(timings, "dealProductMs", () =>
-        setParkingDealProduct(dealId, productId, productName, tariff.price)
-      ),
-    ]);
-
-    step = "payment";
-    const payment = await timed(timings, "paymentCreateMs", () => createParkingPayment({
-      dealId,
-      productId,
-      productName,
-      price: tariff.price,
-      plate,
-    }));
-
-    step = "payment-finalize";
-    const [paymentToken] = await Promise.all([
-      signToken({
-        purpose: "parking-payment",
-        dealId,
-        orderId: payment.orderId,
-        paymentId: payment.paymentId,
-        promoCode,
-        expiresAt: payment.expiresAt,
-        exp: payment.expiresAt + 24 * 60 * 60 * 1000,
-      } satisfies ParkingPaymentToken),
-      timed(timings, "paymentSaveMs", () =>
-        saveParkingPayment(dealId, payment.paymentId, payment.expiresAt)
-      ),
-      timed(timings, "paymentBindMs", () =>
-        bindParkingOrder({
+      step = "checkout-finalize";
+      if (!state.ready) {
+        if (!state.orderBound) {
+          await timed(timings, "paymentBindMs", () => bindParkingOrder({
+            dealId, orderId: payment.orderId, paymentId: payment.paymentId, fullName, email, phone,
+          }));
+          save({ orderBound: true });
+        }
+        await timed(timings, "basketVerifyMs", () => verifyParkingOrderBasket(payment.orderId, productId, tariff.price, productName));
+        if (!state.paymentSaved) {
+          await timed(timings, "paymentSaveMs", () => saveParkingPayment(dealId, payment.paymentId, payment.expiresAt));
+          save({ paymentSaved: true });
+        }
+        if (promoCode && !state.promoReserved) {
+          // The reservation handler reads the saved payment ID from the deal.
+          const reservation = await timed(timings, "promoReserveMs", () => promoApiRequest("reserve_vibecode", {
+            code: promoCode, tariffId, dealId, paymentId: payment.paymentId,
+          }));
+          if (reservation.reserved !== true) throw new Error("Bitrix не подтвердил резервирование промокода");
+          save({ promoReserved: true });
+        }
+        save({ ready: true });
+      }
+      const paymentToken = await signToken({
+          purpose: "parking-payment",
           dealId,
           orderId: payment.orderId,
           paymentId: payment.paymentId,
-          fullName,
-          email,
-          phone,
-        })
-      ),
-    ]);
-    if (promoCode) {
-      await timed(timings, "promoReserveMs", () => promoApiRequest("reserve_vibecode", {
-        code: promoCode,
-        tariffId,
+          promoCode,
+          expiresAt: payment.expiresAt,
+          exp: payment.expiresAt + 24 * 60 * 60 * 1000,
+      } satisfies ParkingPaymentToken);
+      logPaymentTimings(timings, requestStartedAt, {
+        reused: false,
         dealId,
         paymentId: payment.paymentId,
-      }));
-    }
-    logPaymentTimings(timings, requestStartedAt, {
-      reused: false,
-      dealId,
-      paymentId: payment.paymentId,
-    });
+      });
 
-    return json(
-      {
-        created: true,
-        pending: true,
-        dealId,
-        paymentId: payment.paymentId,
-        paymentToken,
-        expiresAt: payment.expiresAt,
-        price: tariff.price,
-      },
-      202,
-    );
+      return json(
+        {
+          created: true,
+          pending: true,
+          dealId,
+          paymentId: payment.paymentId,
+          paymentToken,
+          expiresAt: payment.expiresAt,
+          price: tariff.price,
+        },
+        202,
+      );
+    });
+    return browserId ? response : rememberParkingBrowser(request, response, currentBrowserId);
   } catch (error) {
+    if (error instanceof CheckoutAttemptError) {
+      const response = json({ error: error.message, code: error.code, reference: error.reference ?? attemptId }, error.status);
+      return browserId ? response : rememberParkingBrowser(request, response, currentBrowserId);
+    }
     console.error(
       "PARKING_VIBECODE_FLOW_ERROR",
       JSON.stringify({
         step,
+        attemptId,
         name: error instanceof Error ? error.name : "UnknownError",
         message: error instanceof Error ? error.message : String(error),
         status: error instanceof VibeCodeError ? error.status : undefined,
@@ -429,6 +498,11 @@ export async function POST(request: NextRequest) {
         timings,
       }),
     );
+    if (creating) {
+      const response = json({ error: "Bitrix не подтвердил создание заявки. Не оформляйте её заново; сообщите номер обращения в поддержку.",
+        code: "attempt_uncertain", reference: attemptId }, 409);
+      return browserId ? response : rememberParkingBrowser(request, response, currentBrowserId);
+    }
     const publicMessage =
       error instanceof Error &&
       [
@@ -438,7 +512,8 @@ export async function POST(request: NextRequest) {
         "Промокод не соответствует выбранному тарифу.",
       ].includes(error.message)
         ? error.message
-        : "Не удалось подготовить оплату. Попробуйте ещё раз.";
-    return json({ error: publicMessage, reference: `parking-${step}` }, 502);
+        : "Не удалось подготовить оплату. Повторите попытку в этой же форме — сайт продолжит текущую заявку.";
+    const response = json({ error: publicMessage, reference: attemptId }, 502);
+    return browserId ? response : rememberParkingBrowser(request, response, currentBrowserId);
   }
 }

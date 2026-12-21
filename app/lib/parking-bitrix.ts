@@ -1,8 +1,8 @@
-import { bitrixRestRequest } from "./bitrix";
+import { bitrixBatchRequest, bitrixRestRequest } from "./bitrix";
 import { bitrixConfig } from "./config";
 import { ParkingTariffId } from "./parking-tariffs";
 import { promoApiRequest } from "./promo-api";
-import { entityId, vibeRequest } from "./vibecode";
+import { vibeRequest } from "./vibecode";
 
 type StageRow = {
   STATUS_ID?: string;
@@ -30,6 +30,9 @@ type ReusableDealRow = {
   UF_CRM_PARKING_PAYMENT_URL?: unknown;
   UF_CRM_PARKING_PAYMENT_EXPIRES_AT?: unknown;
   UF_CRM_PARKING_PAYMENT_CONFIRMED?: unknown;
+  UF_CRM_DEAL_1782746372939?: unknown;
+  UF_CRM_PARKING_TARIFF?: unknown;
+  BEGINDATE?: unknown;
 };
 
 type SaleBasketRow = {
@@ -68,9 +71,12 @@ export type ReusableParkingPayment = {
   paymentId: number;
   paymentUrl: string;
   expiresAt: number;
+  startDate: string;
+  tariffName: string;
 };
 
 export type ParkingOrderInput = {
+  reference: string;
   contactId: number;
   fullName: string;
   email: string;
@@ -217,6 +223,9 @@ export async function findReusableParkingPayment(input: {
       "UF_CRM_PARKING_PAYMENT_URL",
       "UF_CRM_PARKING_PAYMENT_EXPIRES_AT",
       "UF_CRM_PARKING_PAYMENT_CONFIRMED",
+      "UF_CRM_DEAL_1782746372939",
+      "UF_CRM_PARKING_TARIFF",
+      "BEGINDATE",
     ],
     start: 0,
   });
@@ -243,10 +252,12 @@ export async function findReusableParkingPayment(input: {
     paymentId,
     paymentUrl: String(row.UF_CRM_PARKING_PAYMENT_URL ?? "").trim(),
     expiresAt,
+    startDate: String(row.UF_CRM_DEAL_1782746372939 || row.BEGINDATE || "").slice(0, 10),
+    tariffName: String(row.UF_CRM_PARKING_TARIFF ?? "").trim(),
   };
 }
 
-export async function createParkingDeal(input: ParkingOrderInput): Promise<number> {
+export async function createParkingDeal(input: ParkingOrderInput, beforeCreate: () => void): Promise<number> {
   const stages = await resolveStages();
   const [personalDataConsent, offerAccepted, marketingConsent] = await Promise.all([
     parkingConsentValue("UF_CRM_PARKING_PD_CONSENT", input.personalDataConsent),
@@ -254,9 +265,11 @@ export async function createParkingDeal(input: ParkingOrderInput): Promise<numbe
     parkingConsentValue("UF_CRM_PARKING_MARKETING_CONSENT", input.marketingConsent),
   ]);
   const title = `Проезд на территорию · ${input.plate} · ${input.fullName}`;
+  beforeCreate();
   const result = await bitrixRestRequest<unknown>("crm.deal.add", {
     fields: {
       TITLE: title,
+      COMMENTS: `Номер обращения: ${input.reference}`,
       CATEGORY_ID: bitrixConfig.parkingCategoryId,
       STAGE_ID: stages.draft,
       TYPE_ID: "SERVICES",
@@ -395,75 +408,88 @@ export async function setParkingDealProduct(
 }
 
 export async function createParkingPayment(input: {
-  dealId: number;
+  reference: string;
   productId: number;
   productName: string;
   price: number;
   plate: string;
 }): Promise<{ orderId: number; paymentId: number; expiresAt: number }> {
-  const order = await vibeRequest("/v1/orders", {
-    method: "POST",
-    body: {
-      lid: "s1",
-      personTypeId: bitrixConfig.personTypeId,
-      currency: "RUB",
-      price: input.price,
-      comments: `Сделка ${input.dealId}. Проезд на территорию. Госномер ${input.plate}`,
-    },
-  });
-  const orderId = entityId(order);
-  if (!orderId) throw new Error("Заказ Bitrix не создан");
-
-  // Use Bitrix's catalog-aware basket method. The generic VibeCode endpoint
-  // created MODULE=2 / TYPE=NULL rows. When the payment was completed Bitrix
-  // added a second, valid MODULE=catalog / TYPE=2 row for the same product.
-  // addCatalogProduct lets the catalog provider populate the service type,
-  // product name and VAT from the product card and prevents that duplication.
-  const basketResult = await bitrixRestRequest<{ basketItem?: SaleBasketRow }>(
-    "sale.basketitem.addCatalogProduct",
-    {
-      fields: {
-        orderId,
-        productId: input.productId,
-        price: input.price,
-        quantity: 1,
-        currency: "RUB",
-        xmlId: `parking_deal_${input.dealId}_product_${input.productId}`,
+  const reference = input.reference.trim();
+  if (!/^[0-9a-f-]{36}$/u.test(reference)) {
+    throw new Error("Некорректный идентификатор заявки");
+  }
+  // Order, catalog basket item, its public name and the payment are dependent,
+  // but they do not need four client-server round trips. Bitrix batch resolves
+  // the $result references on the portal and returns all identifiers at once.
+  const batch = await bitrixBatchRequest<{
+    order: { order?: { id?: number | string } };
+    basket: { basketItem?: SaleBasketRow };
+    basketName: { basketItem?: SaleBasketRow };
+    payment: { payment?: { id?: number | string } };
+  }>({
+    order: {
+      method: "sale.order.add",
+      params: {
+        fields: {
+          lid: "s1",
+          personTypeId: bitrixConfig.personTypeId,
+          currency: "RUB",
+          price: input.price,
+          comments: `Заявка ${reference}. Проезд на территорию. Госномер ${input.plate}`,
+        },
       },
     },
-  );
-  const basketItemId = Number(basketResult?.basketItem?.id ?? 0);
-  if (!Number.isInteger(basketItemId) || basketItemId <= 0) {
-    throw new Error("Bitrix не вернул созданную позицию корзины");
-  }
-
-  await setParkingOrderBasketName(
-    basketItemId,
-    input.productName,
-  );
-
-  const payment = await vibeRequest("/v1/payments", {
-    method: "POST",
-    body: {
-      orderId,
-      paySystemId: bitrixConfig.paySystemId,
-      sum: input.price,
-      currency: "RUB",
-      paid: false,
-      comments: `Оплата проезда. Сделка ${input.dealId}`,
+    basket: {
+      method: "sale.basketitem.addCatalogProduct",
+      params: {
+        fields: {
+          orderId: "$result[order][order][id]",
+          productId: input.productId,
+          price: input.price,
+          quantity: 1,
+          currency: "RUB",
+          xmlId: `parking_request_${reference}_product_${input.productId}`,
+        },
+      },
+    },
+    basketName: {
+      method: "sale.basketitem.update",
+      params: {
+        id: "$result[basket][basketItem][id]",
+        fields: { name: input.productName, quantity: 1 },
+      },
+    },
+    payment: {
+      method: "sale.payment.add",
+      params: {
+        fields: {
+          orderId: "$result[order][order][id]",
+          paySystemId: bitrixConfig.paySystemId,
+          sum: input.price,
+          currency: "RUB",
+          paid: false,
+          comments: `Оплата проезда. Заявка ${reference}`,
+        },
+      },
     },
   });
-  const paymentId = entityId(payment);
-  if (!paymentId) throw new Error("Платёж Bitrix не создан");
 
-  // Creating a payment must not mutate the basket. Abort before returning a
-  // payment link if an integration or a Bitrix automation added another row.
-  await verifyParkingOrderBasket(
-    orderId,
-    input.productId,
-    input.price,
-    input.productName,
-  );
+  const orderId = Number(batch.order?.order?.id ?? 0);
+  const basketItemId = Number(batch.basket?.basketItem?.id ?? 0);
+  const savedBasketItem = batch.basketName?.basketItem;
+  const paymentId = Number(batch.payment?.payment?.id ?? 0);
+  if (!Number.isInteger(orderId) || orderId <= 0) {
+    throw new Error("Заказ Bitrix не создан");
+  }
+  if (
+    !Number.isInteger(basketItemId) ||
+    basketItemId <= 0 ||
+    Number(savedBasketItem?.id ?? 0) !== basketItemId ||
+    String(savedBasketItem?.name ?? "").trim() !== input.productName.trim()
+  ) {
+    throw new Error("Bitrix не сохранил актуальную позицию корзины");
+  }
+  if (!paymentId) throw new Error("Платёж Bitrix не создан");
 
   return {
     orderId,
@@ -472,26 +498,7 @@ export async function createParkingPayment(input: {
   };
 }
 
-async function setParkingOrderBasketName(
-  basketItemId: number,
-  productName: string,
-): Promise<void> {
-  const result = await bitrixRestRequest<{ basketItem?: SaleBasketRow }>(
-    "sale.basketitem.update",
-    {
-      id: basketItemId,
-      fields: { name: productName },
-    },
-  );
-  if (
-    Number(result?.basketItem?.id ?? 0) !== basketItemId ||
-    String(result?.basketItem?.name ?? "").trim() !== productName.trim()
-  ) {
-    throw new Error("Bitrix не сохранил актуальное название тарифа в заказе");
-  }
-}
-
-async function verifyParkingOrderBasket(
+export async function verifyParkingOrderBasket(
   orderId: number,
   productId: number,
   expectedTotal: number,
@@ -537,7 +544,7 @@ async function verifyParkingOrderBasket(
     basketTotal !== expectedTotal ||
     orderTotal !== expectedTotal
   ) {
-    throw new Error("Bitrix создал некорректную корзину; платёж отменён до выдачи ссылки");
+    throw new Error("Bitrix создал некорректную корзину; ссылка на оплату не выдана");
   }
   return Number(row?.id ?? 0);
 }
@@ -547,7 +554,7 @@ export async function saveParkingPayment(
   paymentId: number,
   expiresAt: number,
 ): Promise<void> {
-  await bitrixRestRequest("crm.deal.update", {
+  const saved = await bitrixRestRequest<boolean>("crm.deal.update", {
     id: dealId,
     fields: {
       UF_CRM_PARKING_PAYMENT_ID: String(paymentId),
@@ -556,25 +563,45 @@ export async function saveParkingPayment(
     },
     params: { REGISTER_SONET_EVENT: "Y" },
   });
+  if (saved !== true) throw new Error("Bitrix не сохранил платёж в сделке");
 }
 
 export async function activateParkingPayment(
   dealId: number,
   paymentId: number,
   paymentUrl: string,
-): Promise<void> {
+): Promise<"ready" | "paid" | "expired"> {
   const stages = await resolveStages();
-  await bitrixRestRequest("crm.deal.update", {
+  const readDeal = () => bitrixRestRequest<Record<string, unknown>>("crm.deal.get", { id: dealId });
+  const deal = await readDeal();
+  if (Number(deal?.ID) !== dealId ||
+      Number(deal?.CATEGORY_ID) !== bitrixConfig.parkingCategoryId ||
+      Number(deal?.UF_CRM_PARKING_PAYMENT_ID) !== paymentId) {
+    throw new Error("Bitrix не подтвердил связь платежа со сделкой");
+  }
+  if (deal.STAGE_ID === stages.paid || Number(deal.UF_CRM_PARKING_PAYMENT_CONFIRMED) === 1) return "paid";
+  if (Number(deal.UF_CRM_PARKING_PAYMENT_EXPIRED) === 1) return "expired";
+  const isReady = (row: Record<string, unknown>) => row?.STAGE_ID === stages.awaiting
+    && Number(row.UF_CRM_PARKING_PAYMENT_ID) === paymentId
+    && row.UF_CRM_PARKING_PAYMENT_URL === paymentUrl;
+  if (isReady(deal)) return "ready";
+  if (deal.STAGE_ID !== stages.draft && deal.STAGE_ID !== stages.awaiting) {
+    throw new Error("Сделка не находится на стадии оформления оплаты");
+  }
+  const updated = await bitrixRestRequest<boolean>("crm.deal.update", {
     id: dealId,
     fields: {
-      STAGE_ID: stages.awaiting,
-      UF_CRM_PARKING_PAYMENT_ID: String(paymentId),
+      ...(deal.STAGE_ID === stages.draft ? { STAGE_ID: stages.awaiting } : {}),
       UF_CRM_PARKING_PAYMENT_URL: paymentUrl,
-      UF_CRM_PARKING_PAYMENT_EXPIRED: 0,
       UF_CRM_PARKING_NOTIFICATIONS_SENT: 1,
     },
     params: { REGISTER_SONET_EVENT: "Y" },
   });
+  if (updated !== true) throw new Error("Bitrix не подтвердил обновление сделки");
+  const verified = await readDeal();
+  if (verified?.STAGE_ID === stages.paid || Number(verified?.UF_CRM_PARKING_PAYMENT_CONFIRMED) === 1) return "paid";
+  if (!isReady(verified)) throw new Error("Bitrix не подтвердил стадию «Ожидает оплаты»");
+  return "ready";
 }
 
 function paymentRecord(payment: unknown): Record<string, unknown> {

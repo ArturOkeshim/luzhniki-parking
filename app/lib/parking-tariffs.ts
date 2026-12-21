@@ -100,5 +100,5 @@ export const PARKING_TARIFFS = {
 export type ParkingTariffId = keyof typeof PARKING_TARIFFS;
 
 export function isParkingTariffId(value: unknown): value is ParkingTariffId {
-  return typeof value === "string" && value in PARKING_TARIFFS;
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(PARKING_TARIFFS, value);
 }

@@ -22,13 +22,18 @@ type PromoResponse = {
 
 type OrderResponse = {
   created?: boolean;
+  paid?: boolean;
   dealId?: number;
+  paymentId?: number;
   paymentUrl?: string;
   paymentToken?: string;
   expiresAt?: number;
   pending?: boolean;
   price?: number;
   error?: string;
+  code?: string;
+  reference?: string;
+  fines?: { outstandingCount: number; total: number; paymentPageUrl: string };
 };
 
 type FineCheckResponse = {
@@ -56,6 +61,23 @@ type CalendarWindow = {
 const BASE_PRICE = 15000;
 const PAYMENT_WINDOW_NAME = "parking-subscription-payment";
 const PAYMENT_TTL_MS = 15 * 60 * 1000;
+const CHECKOUT_STORAGE_KEY = "parking-checkout-attempt";
+const PAYMENT_STORAGE_KEY = "parking-pending-payment";
+const RETURN_STORAGE_KEY = "parking-payment-return";
+const REPLACE_PAYMENT_KEY = "parking-replace-payment";
+
+function storeSession(key: string, value: string) {
+  try {
+    if (value) window.sessionStorage.setItem(key, value);
+    else window.sessionStorage.removeItem(key);
+  } catch {
+    // The form still works if browser storage is disabled.
+  }
+}
+
+function readSession(key: string) {
+  try { return window.sessionStorage.getItem(key) ?? ""; } catch { return ""; }
+}
 
 function updatePaymentWindowMessage(
   target: Window | null,
@@ -76,7 +98,7 @@ function updatePaymentWindowMessage(
 }
 
 function navigatePaymentWindow(target: Window | null, url: string) {
-  if (!target) return false;
+  if (!target || target.closed) return false;
 
   try {
     target.location.href = url;
@@ -145,6 +167,7 @@ export default function ParkingSubscription() {
   const [purchased, setPurchased] = useState(false);
   const [dealId, setDealId] = useState<number | null>(null);
   const [paymentToken, setPaymentToken] = useState("");
+  const [paymentId, setPaymentId] = useState(0);
   const [paymentUrl, setPaymentUrl] = useState("");
   const [paymentExpiresAt, setPaymentExpiresAt] = useState(0);
   const [paymentSecondsLeft, setPaymentSecondsLeft] = useState(0);
@@ -153,6 +176,10 @@ export default function ParkingSubscription() {
   const [paymentError, setPaymentError] = useState(false);
   const [returnChecking, setReturnChecking] = useState(false);
   const [returnMessage, setReturnMessage] = useState("");
+  const [returnRetry, setReturnRetry] = useState(0);
+  const [returnPending, setReturnPending] = useState(false);
+  const [bankReportedExpired, setBankReportedExpired] = useState(false);
+  const [attemptBlocked, setAttemptBlocked] = useState(false);
   const [phone, setPhone] = useState("");
   const [plate, setPlate] = useState("");
   const [foreignPlate, setForeignPlate] = useState(false);
@@ -172,6 +199,8 @@ export default function ParkingSubscription() {
   const [calendarMonth, setCalendarMonth] = useState("");
   const calendarRef = useRef<HTMLDivElement>(null);
   const paymentTabRef = useRef<Window | null>(null);
+  const attemptRef = useRef("");
+  const submittingRef = useRef(false);
 
   const minStartDate = calendarWindow?.minStartDate ?? "";
   const maxStartDate = calendarWindow?.maxStartDate ?? "";
@@ -268,7 +297,26 @@ export default function ParkingSubscription() {
   }, []);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
+    const raw = window.location.search;
+    if (new URLSearchParams(raw).get("payment") === "verify") return;
+    try {
+      const saved = JSON.parse(readSession(PAYMENT_STORAGE_KEY) || "null") as
+        { token?: string; dealId?: number; paymentId?: number; expiresAt?: number } | null;
+      if (saved?.token && Number.isSafeInteger(saved.dealId) && Number.isFinite(saved.expiresAt)) {
+        setDealId(saved.dealId ?? null);
+        setPaymentToken(saved.token);
+        setPaymentId(saved.paymentId ?? 0);
+        setPaymentExpiresAt(saved.expiresAt ?? 0);
+        setPaymentWaiting(true);
+        setPaymentMessage("Продолжаем проверку оплаты по вашей заявке.");
+      }
+    } catch { storeSession(PAYMENT_STORAGE_KEY, ""); }
+  }, []);
+
+  useEffect(() => {
+    const liveParams = new URLSearchParams(window.location.search);
+    const params = liveParams.get("payment") === "verify"
+      ? liveParams : new URLSearchParams(readSession(RETURN_STORAGE_KEY));
     if (params.get("payment") !== "verify") return;
     const returnedDealId = Number(params.get("dealId") ?? 0);
     const returnedPaymentId = Number(params.get("paymentId") ?? 0);
@@ -279,66 +327,68 @@ export default function ParkingSubscription() {
       && Number.isInteger(returnedExpires) && returnedExpires > 0
       && /^[a-f0-9]{64}$/u.test(returnedSignature);
     if (!validReturn) {
+      storeSession(RETURN_STORAGE_KEY, "");
       window.history.replaceState({}, "", "/parking-subscription");
-      setReturnMessage("Оплата не подтверждена. Вы можете повторить оплату.");
+      setReturnMessage("Не удалось проверить результат по этой ссылке. Если деньги списались, не оплачивайте повторно и обратитесь в поддержку.");
       return;
     }
 
     let cancelled = false;
-    let timer = 0;
+    let checking = false;
+    const controller = new AbortController();
+    storeSession(RETURN_STORAGE_KEY, params.toString());
+    window.history.replaceState({}, "", "/parking-subscription");
     setDealId(returnedDealId);
+    setPaymentId(returnedPaymentId);
+    setReturnPending(true);
     setReturnChecking(true);
+    setReturnMessage("");
     const verifyReturn = async () => {
-      let lastRequestFailed = false;
+      if (cancelled || checking) return;
+      checking = true;
       try {
-        for (let attempt = 0; attempt < 4 && !cancelled; attempt += 1) {
-          if (attempt > 0) {
-            await new Promise<void>((resolve) => {
-              timer = window.setTimeout(resolve, 1500);
-            });
-          }
-          if (cancelled) return;
-          try {
-            const response = await fetch("/api/parking-subscription/return-status", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                dealId: returnedDealId,
-                paymentId: returnedPaymentId,
-                expires: returnedExpires,
-                signature: returnedSignature,
-              }),
-              cache: "no-store",
-            });
-            const payload = (await response.json()) as { paid?: boolean; expired?: boolean };
-            lastRequestFailed = !response.ok;
-            if (cancelled) return;
-            if (response.ok && payload.paid === true) {
-              setPaymentMessage("Оплата подтверждена. Сделка переведена в стадию «Оплачено».");
-              setPurchased(true);
-              return;
-            }
-            if (response.ok && payload.expired === true) break;
-          } catch {
-            lastRequestFailed = true;
-          }
+        const response = await fetch("/api/parking-subscription/return-status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ dealId: returnedDealId, paymentId: returnedPaymentId,
+            expires: returnedExpires, signature: returnedSignature }),
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        const payload = (await response.json()) as { paid?: boolean; expired?: boolean };
+        if (cancelled) return;
+        if (response.ok && payload.paid === true) {
+          cancelled = true;
+          window.clearInterval(timer);
+          setReturnChecking(false);
+          setReturnPending(false);
+          setPaymentWaiting(false);
+          storeSession(PAYMENT_STORAGE_KEY, "");
+          // Keep the return details so reloading rechecks the same successful payment.
+          setPurchased(true);
+          return;
         }
+        if (response.ok && payload.expired === true) setBankReportedExpired(true);
+        setReturnMessage(payload.expired
+          ? "Срок ссылки истёк, но подтверждения оплаты ещё нет. Если деньги списались, не оплачивайте повторно; сообщите номер заявки в поддержку."
+          : "Подтверждение ещё не поступило. Проверяем этот же платёж. Не оплачивайте повторно.");
+      } catch {
         if (!cancelled) {
-          window.history.replaceState({}, "", "/parking-subscription");
-          setReturnMessage(lastRequestFailed
-            ? "Не удалось проверить оплату. Вернитесь к оформлению и попробуйте ещё раз."
-            : "Оплата не подтверждена. Вернитесь к оформлению и попробуйте ещё раз.");
+          setReturnMessage("Не удалось связаться с сервисом оплаты. Проверим тот же платёж ещё раз.");
         }
       } finally {
+        checking = false;
         if (!cancelled) setReturnChecking(false);
       }
     };
+    const timer = window.setInterval(verifyReturn, 5000);
     void verifyReturn();
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
+      controller.abort();
+      window.clearInterval(timer);
     };
-  }, []);
+  }, [returnRetry]);
 
   useEffect(() => {
     if (!calendarOpen) return;
@@ -374,10 +424,11 @@ export default function ParkingSubscription() {
   }, [paymentExpiresAt, paymentWaiting]);
 
   useEffect(() => {
-    if (!paymentToken || !paymentWaiting) return;
+    if (!paymentToken || !paymentWaiting || returnPending) return;
 
     let cancelled = false;
     let checking = false;
+    let failedChecks = 0;
     const checkPayment = async () => {
       if (cancelled || checking) return;
       checking = true;
@@ -395,28 +446,27 @@ export default function ParkingSubscription() {
         };
         if (cancelled) return;
         if (response.ok && payload.expired) {
+          setBankReportedExpired(true);
           if (paymentTabRef.current && !paymentTabRef.current.closed) {
             paymentTabRef.current.close();
           }
           paymentTabRef.current = null;
-          setPaymentWaiting(false);
-          setPaymentToken("");
           setPaymentUrl("");
-          setPaymentExpiresAt(0);
           setPaymentError(true);
-          setPaymentMessage("15 минут истекли. Ссылка на оплату больше не действует.");
-          if (promo) {
-            setPromo(null);
-            setError(false);
-            setMessage(payload.promoReleased
-              ? "Промокод снова доступен. Примените его повторно для новой оплаты."
-              : "Примените промокод повторно перед новой оплатой.");
-          }
+          setPaymentMessage("Срок ссылки истёк. Если деньги списались, не оплачивайте повторно — продолжаем проверять эту заявку.");
           return;
         }
         // Возвращаем покупателя на сайт сразу после подтверждения оплаты.
         // Формирование и отправка кассового чека не должны блокировать возврат.
-        if (!response.ok || !payload.paid) return;
+        if (!response.ok) {
+          failedChecks += 1;
+          if (failedChecks >= 2 && paymentExpiresAt <= Date.now()) {
+            setPaymentMessage("Не удаётся уточнить статус. Если деньги списались, не оплачивайте повторно — обратитесь в поддержку с номером заявки.");
+          }
+          return;
+        }
+        failedChecks = 0;
+        if (!payload.paid) return;
 
         if (paymentTabRef.current && !paymentTabRef.current.closed) {
           paymentTabRef.current.close();
@@ -424,6 +474,8 @@ export default function ParkingSubscription() {
         paymentTabRef.current = null;
         window.focus();
         setPaymentWaiting(false);
+        storeSession(PAYMENT_STORAGE_KEY, "");
+        storeSession(CHECKOUT_STORAGE_KEY, "");
         setPaymentExpiresAt(0);
         setPaymentError(false);
         setPaymentMessage("Оплата подтверждена. Сделка переведена в стадию «Оплачено».");
@@ -441,10 +493,10 @@ export default function ParkingSubscription() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [dealId, paymentToken, paymentWaiting, promo]);
+  }, [paymentExpiresAt, paymentToken, paymentWaiting, returnPending]);
 
   useEffect(() => {
-    if (!paymentToken || !paymentWaiting || paymentUrl) return;
+    if (!paymentToken || !paymentWaiting || returnPending || paymentUrl) return;
 
     let cancelled = false;
     let checking = false;
@@ -459,11 +511,11 @@ export default function ParkingSubscription() {
         cancelled = true;
         window.clearInterval(timer);
         setPaymentError(true);
-        setPaymentMessage("Не удалось получить ссылку до окончания срока оплаты. Создайте новую заявку.");
+        setPaymentMessage("Срок ссылки истёк. Продолжаем проверять статус этой заявки.");
         updatePaymentWindowMessage(
           paymentTabRef.current,
           "Ссылка не сформирована",
-          "Срок ожидания истёк. Вернитесь на страницу оформления и создайте новую заявку.",
+          "Срок ожидания истёк. Статус этой заявки можно проверить на странице оформления.",
         );
         return;
       }
@@ -480,6 +532,7 @@ export default function ParkingSubscription() {
           paymentUrl?: string;
           error?: string;
         };
+        if (cancelled) return;
         if (!response.ok) {
           failedChecks += 1;
           if (failedChecks >= 2 || Date.now() - startedAt >= 15_000) {
@@ -530,7 +583,7 @@ export default function ParkingSubscription() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [paymentExpiresAt, paymentToken, paymentUrl, paymentWaiting]);
+  }, [paymentExpiresAt, paymentToken, paymentUrl, paymentWaiting, returnPending]);
 
   async function checkPromo() {
     if (!code.trim()) {
@@ -577,6 +630,7 @@ export default function ParkingSubscription() {
 
   async function submitOrder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submittingRef.current || attemptBlocked || paymentWaiting || returnPending) return;
     if (fineCheck.status === "checking") {
       setPaymentError(true);
       setPaymentMessage("Дождитесь завершения проверки автомобиля на наличие штрафов.");
@@ -592,19 +646,27 @@ export default function ParkingSubscription() {
       setPaymentMessage("Подтвердите согласие на обработку персональных данных и принятие публичной оферты.");
       return;
     }
-    const preparedTab = window.open("/payment-preparing", PAYMENT_WINDOW_NAME);
+    submittingRef.current = true;
+    let preparedTab: Window | null = null;
+    try { preparedTab = window.open("/payment-preparing", PAYMENT_WINDOW_NAME); } catch { /* Use the manual link. */ }
     paymentTabRef.current = preparedTab;
     setLoading(true);
     setError(false);
     setPaymentError(false);
+    setBankReportedExpired(false);
     setPaymentMessage("Создаём заявку и готовим ссылку на оплату…");
     const form = new FormData(event.currentTarget);
 
     try {
+      const attemptId = attemptRef.current || readSession(CHECKOUT_STORAGE_KEY) || crypto.randomUUID();
+      attemptRef.current = attemptId;
+      storeSession(CHECKOUT_STORAGE_KEY, attemptId);
       const response = await fetch("/api/parking-subscription", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          attemptId,
+          replacePaymentId: Number(readSession(REPLACE_PAYMENT_KEY)) || undefined,
           lastName: form.get("lastName"),
           firstName: form.get("firstName"),
           patronymic: form.get("patronymic"),
@@ -621,11 +683,28 @@ export default function ParkingSubscription() {
         }),
       });
       const payload = (await response.json()) as OrderResponse;
+      if (response.ok && payload.paid === true && payload.dealId) {
+        if (preparedTab && !preparedTab.closed) preparedTab.close();
+        paymentTabRef.current = null;
+        setDealId(payload.dealId);
+        storeSession(REPLACE_PAYMENT_KEY, "");
+        setPurchased(true);
+        return;
+      }
+      if (payload.fines) setFineCheck({ status: "found", ...payload.fines });
+      if (payload.code === "attempt_uncertain") setAttemptBlocked(true);
+      if (!response.ok && payload.reference && payload.code === "attempt_uncertain") {
+        throw new Error(`${payload.error} Номер обращения: ${payload.reference}.`);
+      }
       if (!response.ok || !payload.created) throw new Error(payload.error ?? "Не удалось оформить абонемент.");
       if (!payload.paymentToken) throw new Error("Не удалось получить данные платежа.");
       setDealId(payload.dealId ?? null);
+      setPaymentId(payload.paymentId ?? 0);
       setPaymentToken(payload.paymentToken);
-      setPaymentExpiresAt(payload.expiresAt ?? Date.now() + PAYMENT_TTL_MS);
+      const expiresAt = payload.expiresAt ?? Date.now() + PAYMENT_TTL_MS;
+      setPaymentExpiresAt(expiresAt);
+      storeSession(PAYMENT_STORAGE_KEY, JSON.stringify({ token: payload.paymentToken, dealId: payload.dealId, paymentId: payload.paymentId, expiresAt }));
+      storeSession(REPLACE_PAYMENT_KEY, "");
       setPaymentWaiting(true);
       setPaymentUrl(payload.paymentUrl ?? "");
       if (payload.paymentUrl) {
@@ -643,8 +722,17 @@ export default function ParkingSubscription() {
       setPaymentError(true);
       setPaymentMessage(requestError instanceof Error ? requestError.message : "Не удалось оформить абонемент.");
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
+  }
+
+  function startFreshCheckout(replacePayment = false) {
+    storeSession(REPLACE_PAYMENT_KEY, replacePayment && paymentId ? String(paymentId) : "");
+    storeSession(RETURN_STORAGE_KEY, "");
+    storeSession(PAYMENT_STORAGE_KEY, "");
+    storeSession(CHECKOUT_STORAGE_KEY, "");
+    window.location.assign("/parking-subscription");
   }
 
   return (
@@ -655,12 +743,17 @@ export default function ParkingSubscription() {
       </header>
 
       <main className={styles.main}>
-        {returnChecking ? (
+        {returnChecking || returnPending ? (
           <section className={styles.successCard} aria-live="polite">
             <div className={styles.checkingIcon} aria-hidden="true">…</div>
             <p className={styles.eyebrow}>Проверяем оплату</p>
             <h1>Проверяем результат</h1>
-            <p>Это займёт несколько секунд.</p>
+            <p role="status">{returnMessage || "Ожидаем подтверждение по вашему платежу."}</p>
+            {dealId && <p className={styles.dealNumber}>Номер заявки: {dealId}</p>}
+            {!returnChecking && <button type="button" className={styles.buyButton}
+              onClick={() => setReturnRetry((current) => current + 1)}>Проверить ещё раз</button>}
+            {bankReportedExpired && <button type="button" className={styles.buyButton}
+              onClick={() => startFreshCheckout(true)}>Начать заново, если деньги не списались</button>}
           </section>
         ) : purchased ? (
           <section className={styles.successCard}>
@@ -668,6 +761,7 @@ export default function ParkingSubscription() {
             <p className={styles.eyebrow}>Оплата подтверждена</p>
             <h1>Абонемент оплачен</h1>
             {dealId && <p className={styles.dealNumber}>Номер заявки: {dealId}</p>}
+            <button type="button" className={styles.buyButton} onClick={() => startFreshCheckout()}>Оформить другой абонемент</button>
           </section>
         ) : (
           <section className={styles.purchaseCard}>
@@ -954,14 +1048,19 @@ export default function ParkingSubscription() {
                     {!paymentError && <i className={styles.paymentPulse} aria-hidden="true" />}
                     <span className={styles.paymentStatusCopy}>
                       <span>{paymentMessage}</span>
+                      {paymentWaiting && dealId && <span>Номер заявки: {dealId}</span>}
                       {paymentWaiting && paymentSecondsLeft > 0 && (
                         <strong>Оплатить в течение {formatCountdown(paymentSecondsLeft)}</strong>
                       )}
                     </span>
-                    {paymentUrl && (
+                    {paymentUrl && paymentSecondsLeft > 0 && (
                       <a href={paymentUrl} target={PAYMENT_WINDOW_NAME}>Открыть оплату</a>
                     )}
                   </div>
+                )}
+                {bankReportedExpired && (
+                  <button type="button" className={styles.buyButton}
+                    onClick={() => startFreshCheckout(true)}>Начать заново, если деньги не списались</button>
                 )}
                 <div className={styles.agreements} aria-label="Согласия">
                   <label className={styles.agreement}>
@@ -1015,6 +1114,7 @@ export default function ParkingSubscription() {
                   type="submit"
                   disabled={
                     loading ||
+                    attemptBlocked ||
                     paymentWaiting ||
                     fineCheck.status === "checking" ||
                     fineCheck.status === "found" ||

@@ -11,6 +11,7 @@
     "start": "vinext start",
     "test:dates": "node --experimental-strip-types --test tests/parking-dates.test.mjs",
     "test:return": "node --experimental-strip-types --test tests/parking-return.test.mjs",
+    "test:checkout": "node --test tests/checkout-integration.test.mjs",
     "test": "node --experimental-strip-types --test tests/parking-dates.test.mjs tests/parking-return.test.mjs tests/subscription-fine-check.test.mjs"
   },
   "dependencies": {

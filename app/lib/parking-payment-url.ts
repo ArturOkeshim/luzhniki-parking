@@ -7,6 +7,7 @@ import { getPublicPaymentUrl } from "./bitrix";
  */
 export async function createParkingPaymentUrl(input: {
   dealId: number;
+  orderId: number;
   paymentId: number;
   expiresAt: number;
 }): Promise<string> {
@@ -20,7 +21,7 @@ export async function createParkingPaymentUrl(input: {
     throw new Error("Некорректные данные платежа");
   }
 
-  return getPublicPaymentUrl(input.paymentId);
+  return getPublicPaymentUrl(input.paymentId, input.orderId);
 }
 
 /**
@@ -30,6 +31,7 @@ export async function createParkingPaymentUrl(input: {
  */
 export async function deferParkingPaymentUrl(input: {
   dealId: number;
+  orderId: number;
   paymentId: number;
   expiresAt: number;
 }): Promise<string> {

@@ -65,10 +65,12 @@ test("pins the current tariff name to the Bitrix basket and verifies it", async 
     .find((line) => line.includes("const productName ="));
 
   assert.match(library, /sale\.basketitem\.update/);
-  assert.match(library, /basketResult\?\.basketItem\?\.id/);
-  assert.match(library, /fields:\s*\{\s*name:\s*productName\s*\}/);
+  assert.match(library, /bitrixBatchRequest/);
+  assert.match(library, /batch\.basket\?\.basketItem\?\.id/);
+  assert.match(library, /fields:\s*\{\s*name:\s*input\.productName,\s*quantity:\s*1\s*\}/);
+  assert.match(route, /reference:\s*attemptId/);
   assert.match(library, /String\(row\?\.name \?\? ""\)\.trim\(\) !== expectedName\.trim\(\)/);
-  assert.match(library, /verifyParkingOrderBasket\([\s\S]*input\.productName/);
+  assert.match(route, /verifyParkingOrderBasket\(payment\.orderId, productId, tariff\.price, productName\)/);
   assert.match(productNameLine ?? "", /Парковочный абонемент · \$\{tariff\.name\}/);
   assert.doesNotMatch(productNameLine ?? "", /tariff\.price|₽/);
 });
