@@ -51,3 +51,15 @@ test("keeps retrying the same payment when Bitrix delays the public link", async
   assert.match(component, /повторный заказ создавать не нужно/);
   assert.match(component, /window\.setInterval\(checkPaymentLink, 1000\)/);
 });
+
+test("pins the current tariff name to the Bitrix basket and verifies it", async () => {
+  const library = await readFile(
+    new URL("../app/lib/parking-bitrix.ts", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(library, /sale\.basketitem\.update/);
+  assert.match(library, /fields:\s*\{\s*name:\s*productName\s*\}/);
+  assert.match(library, /String\(row\?\.name \?\? ""\)\.trim\(\) !== expectedName\.trim\(\)/);
+  assert.match(library, /verifyParkingOrderBasket\([\s\S]*input\.productName/);
+});

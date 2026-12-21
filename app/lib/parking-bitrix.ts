@@ -34,6 +34,7 @@ type ReusableDealRow = {
 
 type SaleBasketRow = {
   id?: number | string;
+  name?: unknown;
   productId?: number | string;
   module?: unknown;
   type?: number | string | null;
@@ -429,7 +430,12 @@ export async function createParkingPayment(input: {
     },
   });
 
-  await verifyParkingOrderBasket(orderId, input.productId, input.price);
+  await setParkingOrderBasketName(
+    orderId,
+    input.productId,
+    input.price,
+    input.productName,
+  );
 
   const payment = await vibeRequest("/v1/payments", {
     method: "POST",
@@ -447,7 +453,12 @@ export async function createParkingPayment(input: {
 
   // Creating a payment must not mutate the basket. Abort before returning a
   // payment link if an integration or a Bitrix automation added another row.
-  await verifyParkingOrderBasket(orderId, input.productId, input.price);
+  await verifyParkingOrderBasket(
+    orderId,
+    input.productId,
+    input.price,
+    input.productName,
+  );
 
   return {
     orderId,
@@ -456,16 +467,44 @@ export async function createParkingPayment(input: {
   };
 }
 
+async function setParkingOrderBasketName(
+  orderId: number,
+  productId: number,
+  expectedTotal: number,
+  productName: string,
+): Promise<void> {
+  const basketItemId = await verifyParkingOrderBasket(
+    orderId,
+    productId,
+    expectedTotal,
+  );
+  const result = await bitrixRestRequest<{ basketItem?: SaleBasketRow }>(
+    "sale.basketitem.update",
+    {
+      id: basketItemId,
+      fields: { name: productName },
+    },
+  );
+  if (
+    Number(result?.basketItem?.id ?? 0) !== basketItemId ||
+    String(result?.basketItem?.name ?? "").trim() !== productName.trim()
+  ) {
+    throw new Error("Bitrix не сохранил актуальное название тарифа в заказе");
+  }
+}
+
 async function verifyParkingOrderBasket(
   orderId: number,
   productId: number,
   expectedTotal: number,
-): Promise<void> {
+  expectedName?: string,
+): Promise<number> {
   const [basketResult, orderResult] = await Promise.all([
     bitrixRestRequest<{ basketItems?: SaleBasketRow[] }>("sale.basketitem.list", {
       filter: { "=orderId": orderId },
       select: [
         "id",
+        "name",
         "productId",
         "module",
         "type",
@@ -495,11 +534,14 @@ async function verifyParkingOrderBasket(
     Number(row?.price ?? 0) !== expectedTotal ||
     Number(row?.quantity ?? 0) !== 1 ||
     String(row?.currency ?? "").toUpperCase() !== "RUB" ||
+    (expectedName !== undefined &&
+      String(row?.name ?? "").trim() !== expectedName.trim()) ||
     basketTotal !== expectedTotal ||
     orderTotal !== expectedTotal
   ) {
     throw new Error("Bitrix создал некорректную корзину; платёж отменён до выдачи ссылки");
   }
+  return Number(row?.id ?? 0);
 }
 
 export async function saveParkingPayment(
