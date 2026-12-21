@@ -1105,7 +1105,16 @@ export default function ParkingSubscription() {
                       onChange={(event) => setMarketingConsent(event.target.checked)}
                     />
                     <span>
-                      Отмечая этот пункт, я даю согласие на получение рекламных и информационных сообщений об акциях, специальных предложениях, мероприятиях, товарах и услугах комплекса по электронной почте, SMS, push-уведомлениям и другим каналам связи.
+                      Отмечая этот пункт, я даю{" "}
+                      <a
+                        href="https://www.luzhniki.ru/soglasie-na-poluchenie-reklamnyh-soobshenij-ot-ao-luzhniki/"
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        согласие на получение рекламных и информационных сообщений
+                      </a>{" "}
+                      об акциях, специальных предложениях, мероприятиях, товарах и услугах комплекса по электронной почте, SMS, push-уведомлениям и другим каналам связи.
                     </span>
                   </label>
                 </div>
