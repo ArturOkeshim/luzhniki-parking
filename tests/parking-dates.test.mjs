@@ -60,3 +60,7 @@ test("ни один тариф не превышает 30 календарных
     assert.equal(addIsoDays("2026-10-08", tariff.durationDays - 1), "2026-11-06", `тариф ${tariffId}`);
   }
 });
+
+test("основной тариф использует утверждённое название", () => {
+  assert.equal(PARKING_TARIFFS.standard.name, "Посетители. Будни и выходные.");
+});

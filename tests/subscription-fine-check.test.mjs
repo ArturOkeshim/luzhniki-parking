@@ -53,13 +53,18 @@ test("keeps retrying the same payment when Bitrix delays the public link", async
 });
 
 test("pins the current tariff name to the Bitrix basket and verifies it", async () => {
-  const library = await readFile(
-    new URL("../app/lib/parking-bitrix.ts", import.meta.url),
-    "utf8",
-  );
+  const [library, route] = await Promise.all([
+    readFile(new URL("../app/lib/parking-bitrix.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/parking-subscription/route.ts", import.meta.url), "utf8"),
+  ]);
+  const productNameLine = route
+    .split("\n")
+    .find((line) => line.includes("const productName ="));
 
   assert.match(library, /sale\.basketitem\.update/);
   assert.match(library, /fields:\s*\{\s*name:\s*productName\s*\}/);
   assert.match(library, /String\(row\?\.name \?\? ""\)\.trim\(\) !== expectedName\.trim\(\)/);
   assert.match(library, /verifyParkingOrderBasket\([\s\S]*input\.productName/);
+  assert.match(productNameLine ?? "", /Парковочный абонемент · \$\{tariff\.name\}/);
+  assert.doesNotMatch(productNameLine ?? "", /tariff\.price|₽/);
 });

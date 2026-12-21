@@ -191,7 +191,7 @@ export async function POST(request: NextRequest) {
     }
 
     const tariff = PARKING_TARIFFS[tariffId];
-    const productName = `Парковочный абонемент · ${tariff.name} · ${tariff.price.toLocaleString("ru-RU")} ₽`;
+    const productName = `Парковочный абонемент · ${tariff.name}`;
     if (startDate < tariff.activeFrom) {
       return json(
         {

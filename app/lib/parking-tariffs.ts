@@ -2,7 +2,7 @@ export const PARKING_TARIFFS = {
   standard: {
     rateId: 8,
     price: 15000,
-    name: "Посетитель · будни и выходные",
+    name: "Посетители. Будни и выходные.",
     days: "Рабочие, выходные и праздничные дни",
     limit: "Без ограничения в пределах времени посещения",
     limitHours: null,
