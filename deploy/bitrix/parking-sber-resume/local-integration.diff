@@ -1,0 +1,24 @@
+--- a/bitrix/modules/sale/lib/controller/action/entity/initiatepayaction.php
++++ b/bitrix/modules/sale/lib/controller/action/entity/initiatepayaction.php
+@@ -270,10 +270,20 @@
+ 			$request->set(['template' => $this->params['template']]);
+ 		}
+ 
+-		$this->serviceResult = $this->service->initiatePay(
++		$normal = fn(): Sale\PaySystem\ServiceResult => $this->service->initiatePay(
+ 			$this->payment,
+ 			$request,
+ 			Sale\PaySystem\BaseServiceHandler::STRING
+ 		);
++		$parkingResume = \Bitrix\Main\Application::getDocumentRoot() . '/local/php_interface/parking-sber-resume/bootstrap.php';
++		if (is_file($parkingResume))
++		{
++			require_once $parkingResume;
++			$this->serviceResult = \Luzhniki\Parking\SberResume\initiateAuthorized($this->payment, $this->service, $normal);
++		}
++		else
++		{
++			$this->serviceResult = $normal();
++		}
+ 
+ 		if (!$this->serviceResult->isSuccess())
