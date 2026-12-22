@@ -1,5 +1,6 @@
 import { bitrixBatchRequest, bitrixRestRequest } from "./bitrix";
 import { bitrixConfig } from "./config";
+import { normalizeRussianPlate } from "./parking-plate";
 import { ParkingTariffId } from "./parking-tariffs";
 import { promoApiRequest } from "./promo-api";
 import { vibeRequest } from "./vibecode";
@@ -30,6 +31,7 @@ type ReusableDealRow = {
   UF_CRM_PARKING_PAYMENT_URL?: unknown;
   UF_CRM_PARKING_PAYMENT_EXPIRES_AT?: unknown;
   UF_CRM_PARKING_PAYMENT_CONFIRMED?: unknown;
+  UF_CRM_PARKING_PAYMENT_EXPIRED?: unknown;
   UF_CRM_DEAL_1782746372939?: unknown;
   UF_CRM_PARKING_TARIFF?: unknown;
   BEGINDATE?: unknown;
@@ -255,6 +257,87 @@ export async function findReusableParkingPayment(input: {
     startDate: String(row.UF_CRM_DEAL_1782746372939 || row.BEGINDATE || "").slice(0, 10),
     tariffName: String(row.UF_CRM_PARKING_TARIFF ?? "").trim(),
   };
+}
+
+function parkingPlatesMatch(stored: unknown, plate: string): boolean {
+  const left = String(stored ?? "").trim().toUpperCase();
+  const right = plate.trim().toUpperCase();
+  if (!left || !right) return false;
+  return left === right || normalizeRussianPlate(left) === normalizeRussianPlate(right);
+}
+
+async function reusablePaymentFromDeal(row: ReusableDealRow): Promise<ReusableParkingPayment | null> {
+  const dealId = Number(row.ID ?? 0);
+  const paymentId = Number(row.UF_CRM_PARKING_PAYMENT_ID ?? 0);
+  const expiresAt = Date.parse(String(row.UF_CRM_PARKING_PAYMENT_EXPIRES_AT ?? ""));
+  const paymentUrl = String(row.UF_CRM_PARKING_PAYMENT_URL ?? "").trim();
+  if (
+    !dealId ||
+    !paymentId ||
+    !paymentUrl ||
+    !Number.isFinite(expiresAt) ||
+    Date.now() >= expiresAt ||
+    Number(row.UF_CRM_PARKING_PAYMENT_CONFIRMED ?? 0) === 1 ||
+    Number(row.UF_CRM_PARKING_PAYMENT_EXPIRED ?? 0) === 1
+  ) {
+    return null;
+  }
+  const payment = await parkingPaymentState(paymentId);
+  if (payment.paid || !payment.orderId) return null;
+  return {
+    dealId,
+    orderId: payment.orderId,
+    paymentId,
+    paymentUrl,
+    expiresAt,
+    startDate: String(row.UF_CRM_DEAL_1782746372939 || row.BEGINDATE || "").slice(0, 10),
+    tariffName: String(row.UF_CRM_PARKING_TARIFF ?? "").trim(),
+  };
+}
+
+export async function findActiveParkingPaymentByPlate(
+  plate: string,
+): Promise<(ReusableParkingPayment & { promoCode: string; price: number }) | null> {
+  const expectedPlate = plate.trim().toUpperCase();
+  if (!expectedPlate) return null;
+  const select = [
+    "ID",
+    "OPPORTUNITY",
+    "UF_CRM_6A427BE0EA767",
+    "UF_CRM_PROMO_CODE",
+    "UF_CRM_PARKING_PAYMENT_ID",
+    "UF_CRM_PARKING_PAYMENT_URL",
+    "UF_CRM_PARKING_PAYMENT_EXPIRES_AT",
+    "UF_CRM_PARKING_PAYMENT_CONFIRMED",
+    "UF_CRM_PARKING_PAYMENT_EXPIRED",
+    "UF_CRM_DEAL_1782746372939",
+    "UF_CRM_PARKING_TARIFF",
+    "BEGINDATE",
+  ];
+  const listByPlate = (plateFilter?: string) => bitrixRestRequest<ReusableDealRow[]>("crm.deal.list", {
+    order: { ID: "DESC" },
+    filter: {
+      CATEGORY_ID: bitrixConfig.parkingCategoryId,
+      ...(plateFilter ? { UF_CRM_6A427BE0EA767: plateFilter } : {}),
+    },
+    select,
+    start: 0,
+  });
+  const matched = await listByPlate(expectedPlate);
+  const rows = Array.isArray(matched) && matched.length
+    ? matched
+    : await listByPlate();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!parkingPlatesMatch(row.UF_CRM_6A427BE0EA767, expectedPlate)) continue;
+    const reusable = await reusablePaymentFromDeal(row);
+    if (!reusable) continue;
+    return {
+      ...reusable,
+      promoCode: String(row.UF_CRM_PROMO_CODE ?? "").trim().toUpperCase(),
+      price: Number(row.OPPORTUNITY ?? 0),
+    };
+  }
+  return null;
 }
 
 export async function createParkingDeal(input: ParkingOrderInput, beforeCreate: () => void): Promise<number> {

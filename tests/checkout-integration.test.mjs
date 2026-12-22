@@ -30,6 +30,10 @@ const post = async (path, body, cookie = browserCookie) => {
     headers: { "content-type": "application/json", cookie }, body: JSON.stringify(body) }));
   return { status: res.status, data: await res.json() };
 };
+const get = async (path) => {
+  const res = await handler(new Request(root + path));
+  return { status: res.status, data: await res.json() };
+};
 const res = (result) => Response.json({ result });
 const failed = (message) => Response.json({ error: "mock_failure", error_description: message }, { status: 503 });
 const shortPause = () => new Promise(resolve => setTimeout(resolve, 40));
@@ -86,8 +90,11 @@ function installBitrix() {
         state.deals.set(id, { ID: id, ...fields });
         return res(id);
       }
-      case "crm.deal.list": return res(state.reusable ? [state.reusable] : []);
-      case "sale.payment.get": return res({ payment: { id: 3001, orderId: 2001, paid: "N" } });
+      case "crm.deal.list": return res(state.reusable ? [state.reusable] : [...state.deals.values()]);
+      case "sale.payment.get": {
+        const id = Number(body.get("id"));
+        return res({ payment: { id, orderId: id - 1000, paid: state.paid ? "Y" : "N" } });
+      }
       case "crm.deal.get": return res(state.deals.get(Number(body.get("id"))));
       case "crm.deal.contact.items.get": return res([{ CONTACT_ID: 90 }]);
       case "crm.deal.productrows.set": return res(true);
@@ -348,6 +355,51 @@ test("a late bank confirmation continues to update the same order", async () => 
   assert.equal((await post("/return-status", { dealId, paymentId, expires, signature })).data.paid, true);
   assert.equal((await post("/status", { paymentToken })).data.paid, true);
   assert.equal(bitrix.orders, 1);
+});
+
+test("an active payment link for the same plate is offered before a new deal", async () => {
+  const bitrix = installBitrix();
+  const form = input();
+  const created = await post("", form);
+  assert.equal(created.status, 202);
+  const activated = await post("/payment", { paymentToken: created.data.paymentToken });
+  assert.equal(activated.status, 200);
+  assert.equal(activated.data.ready, true);
+
+  const lookup = await get(`/active-payment?plate=${encodeURIComponent(form.plate)}`);
+  assert.equal(lookup.status, 200);
+  assert.equal(lookup.data.found, true);
+  assert.equal(lookup.data.dealId, created.data.dealId);
+  assert.equal(lookup.data.paymentUrl, undefined);
+
+  const otherBuyer = {
+    ...form,
+    attemptId: crypto.randomUUID(),
+    firstName: "Other",
+    lastName: "Buyer",
+    email: "other-checkout@example.invalid",
+    phone: "+70000000001",
+  };
+  const blocked = await post("", otherBuyer, "parking_checkout_browser=" + crypto.randomUUID());
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.data.code, "active_payment");
+  assert.equal(blocked.data.activePayment.dealId, created.data.dealId);
+  assert.equal(bitrix.deals.size, 1);
+
+  const resumed = await post("/resume", { plate: form.plate, dealId: created.data.dealId });
+  assert.equal(resumed.status, 200);
+  assert.equal(resumed.data.dealId, created.data.dealId);
+  assert.equal(resumed.data.paymentId, created.data.paymentId);
+  assert.equal(resumed.data.paymentUrl, activated.data.paymentUrl);
+  assert.equal(typeof resumed.data.paymentToken, "string");
+
+  const tomorrow = new Date(Date.parse(form.startDate) + 86_400_000).toISOString().slice(0, 10);
+  const createdNew = await post("", {
+    ...form, attemptId: crypto.randomUUID(), startDate: tomorrow, createNewPayment: true,
+  });
+  assert.equal(createdNew.status, 202);
+  assert.notEqual(createdNew.data.dealId, created.data.dealId);
+  assert.equal(bitrix.deals.size, 2);
 });
 
 test("basket with a duplicate row never yields a checkout token", async () => {

@@ -7,6 +7,7 @@ import { parkingBrowserId, rememberParkingBrowser } from "@/app/lib/parking-brow
 import {
   createParkingDeal,
   createParkingPayment,
+  findActiveParkingPaymentByPlate,
   findReusableParkingPayment,
   parkingProductId,
   saveParkingPayment,
@@ -55,6 +56,7 @@ type OrderBody = {
   personalDataConsent?: boolean;
   offerAccepted?: boolean;
   marketingConsent?: boolean;
+  createNewPayment?: boolean;
 };
 
 type CheckedPromo = {
@@ -179,6 +181,7 @@ export async function POST(request: NextRequest) {
     const personalDataConsent = body.personalDataConsent === true;
     const offerAccepted = body.offerAccepted === true;
     const marketingConsent = body.marketingConsent === true;
+    const createNewPayment = body.createNewPayment === true;
 
     if (
       lastName.length < 2 ||
@@ -285,6 +288,26 @@ export async function POST(request: NextRequest) {
                 outstandingCount: outstanding.length,
                 total: outstanding.reduce((sum, fine) => sum + parkingFineAmount(fine), 0),
                 paymentPageUrl: parkingFinesPaymentUrl(plate),
+              },
+            }, 409);
+          }
+        }
+        if (!createNewPayment) {
+          step = "active-payment-lookup";
+          const active = await timed(timings, "activePaymentLookupMs", () =>
+            findActiveParkingPaymentByPlate(plate)
+          );
+          if (active) {
+            return json({
+              error: "По этому автомобилю уже есть активная оплата.",
+              code: "active_payment",
+              activePayment: {
+                dealId: active.dealId,
+                paymentId: active.paymentId,
+                expiresAt: active.expiresAt,
+                price: active.price,
+                startDate: active.startDate,
+                tariffName: active.tariffName,
               },
             }, 409);
           }

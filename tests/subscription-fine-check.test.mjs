@@ -53,6 +53,34 @@ test("keeps retrying the same payment when Bitrix delays the public link", async
   assert.match(transport, /return directBitrixRequest<T>\(path, options\)/);
   assert.match(component, /повторный заказ создавать не нужно/);
   assert.match(component, /window\.setInterval\(checkPaymentLink, 1000\)/);
+  assert.match(component, /paymentWaiting && paymentMessage/);
+  assert.match(component, /paymentStatusTop/);
+  assert.ok(
+    component.indexOf("paymentStatusTop") < component.indexOf("styles.intro"),
+    "active payment notice should appear above the form heading",
+  );
+});
+
+test("offers the existing plate payment before creating a new checkout", async () => {
+  const [component, lookupRoute, resumeRoute, orderRoute, library] = await Promise.all([
+    readFile(new URL("../app/parking-subscription/ParkingSubscription.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/parking-subscription/active-payment/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/parking-subscription/resume/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/parking-subscription/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/lib/parking-bitrix.ts", import.meta.url), "utf8"),
+  ]);
+
+  assert.match(component, /\/api\/parking-subscription\/active-payment\?/);
+  assert.match(component, /По этому автомобилю уже есть активная оплата/);
+  assert.match(component, /Перейти к оплате/);
+  assert.match(component, /Создать новую заявку/);
+  assert.match(component, /createNewPayment/);
+  assert.match(lookupRoute, /findActiveParkingPaymentByPlate/);
+  assert.doesNotMatch(lookupRoute, /paymentUrl/);
+  assert.match(resumeRoute, /findActiveParkingPaymentByPlate/);
+  assert.match(orderRoute, /code: "active_payment"/);
+  assert.match(orderRoute, /createNewPayment/);
+  assert.match(library, /UF_CRM_PARKING_PAYMENT_URL/);
 });
 
 test("pins the current tariff name to the Bitrix basket and verifies it", async () => {
